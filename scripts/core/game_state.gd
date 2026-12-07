@@ -1,0 +1,813 @@
+class_name GameState
+extends RefCounted
+## Вся логика партии без интерфейса: время, кубики, постройки, отряды.
+## Перенесено из браузерного симулятора (simulator/index.html).
+
+signal changed            ## что-то изменилось, интерфейсу пора перерисоваться
+signal reported(text: String)  ## важное событие для ленты отчётов
+
+const BUILD_ACT := {"id": "b", "n": "Строить", "sym": "L", "base": 4, "kind": "build"}
+
+var data: GameData
+var rng := RandomNumberGenerator.new()
+
+var day := 0.0
+var speed := 0
+var next_week := 0.0
+var r := {}
+var lvl := {}
+var laid := {}
+var faces := {}
+var edits := {}
+var reg := 0
+var bact := {}
+var train_target := {}
+var up := {}
+var pool: Array = []
+var sel := -1
+var place := {}
+var job := {}
+var reroll_at := 0.0
+var prep_bank := 0
+var prep_stat := "war"
+var scout_pts := 0
+var order := {}
+var stash: Array = []
+var mill := {}
+var ms := {}
+var expeditions: Array = []
+var log_lines: Array = []
+var won := false
+var over := false
+var squad: Array = []
+var trips := {}
+var unl := {}
+var comps: Array = []
+var formula := "A"
+
+
+func _init(game_data: GameData = null, seed_value: int = -1) -> void:
+	data = game_data if game_data != null else GameData.load_default()
+	if seed_value >= 0:
+		rng.seed = seed_value
+	else:
+		rng.randomize()
+	reset()
+
+
+# ---------- настройка партии ----------
+
+func reset() -> void:
+	day = 0.0
+	speed = 0
+	next_week = float(week_len())
+	r = {}
+	var sr: Dictionary = data.balance["start_resources"]
+	for k in GameData.RESOURCES:
+		r[k] = int(sr.get(k, 0))
+	lvl = {}
+	for b in data.buildings:
+		lvl[b["id"]] = 1 if b.has("adv") else 0
+	laid = {}
+	faces = {}
+	edits = {}
+	for d in data.dice:
+		faces[d["id"]] = (d["faces"] as Array).duplicate()
+	reg = 0
+	bact = {}
+	train_target = {}
+	up = {}
+	pool = []
+	for d in data.dice:
+		pool.append({"src": d["id"], "face": _roll_face(d["id"])})
+	sel = -1
+	place = {}
+	job = {}
+	reroll_at = 0.0
+	prep_bank = 0
+	prep_stat = "war"
+	scout_pts = 0
+	order = {}
+	stash = []
+	mill = {"st": "none", "p": 0, "weeks": 0}
+	ms = {}
+	unl = {}
+	for m in data.missions:
+		ms[m["id"]] = {"done": false, "rev": {}}
+		if mission_from(m) <= 0:
+			unl[m["id"]] = true
+	expeditions = []
+	log_lines = []
+	won = false
+	over = false
+	squad = []
+	trips = {}
+	formula = str(data.balance.get("success_formula", "A"))
+	comps = []
+	for c in data.companions:
+		var st := {}
+		for i in data.stats.size():
+			st[data.stats[i]] = int(c["st"][i])
+		comps.append({"id": c["id"], "n": c["n"], "role": c["role"], "st": st, "tr": {},
+			"item": "", "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
+			"joined": bool(c["joined"]), "dead": false})
+	add_log("День 0. Отряд разбил лагерь в Диком поле.")
+	changed.emit()
+
+
+# ---------- справочные функции ----------
+
+func week_len() -> int:
+	return data.num("week")
+
+
+func end_day() -> int:
+	return data.num("end_day")
+
+
+func duration(kind: String) -> int:
+	return int(data.balance["durations"].get(kind, 3))
+
+
+func mission_from(m: Dictionary) -> int:
+	return (int(m["from"]) - 1) * week_len()
+
+
+func mission_dur(m: Dictionary) -> int:
+	return int(m["dur"]) * week_len()
+
+
+func comp(id: String) -> Dictionary:
+	for c in comps:
+		if c["id"] == id:
+			return c
+	return {}
+
+
+func camp() -> Array:
+	return comps.filter(func(c): return c["joined"] and not c["dead"])
+
+
+func is_free(c: Dictionary) -> bool:
+	return not c["away"] and not (c["inj_until"] > day)
+
+
+## Характеристики с учётом снаряжения и бонусов построек II уровня.
+func effective(c: Dictionary) -> Dictionary:
+	var e: Dictionary = (c["st"] as Dictionary).duplicate()
+	if c["item"] != "":
+		var it: Dictionary = data.items[c["item"]]
+		e[it["s"]] += 2
+	for b in data.buildings:
+		if b.has("bonus") and lvl[b["id"]] >= 2:
+			e[b["bonus"]] += 1
+	return e
+
+
+func built(id: String) -> bool:
+	return lvl.get(id, 0) > 0
+
+
+func shown(b: Dictionary) -> bool:
+	return not b.has("need") or built(b["need"])
+
+
+func next_goal() -> Dictionary:
+	for id in data.build_order:
+		var b := data.building(id)
+		if shown(b) and not built(id):
+			return b
+	return {}
+
+
+func slot_count(id: String) -> int:
+	return lvl[id] if built(id) else data.num("plot_slots")
+
+
+func act_of(bid: String) -> Dictionary:
+	var b := data.building(bid)
+	if not built(bid):
+		return BUILD_ACT
+	if not b.has("acts"):
+		return {"id": "x", "n": b["name"], "sym": b["sym"], "base": b["base"], "kind": bid}
+	for a in b["acts"]:
+		if a["id"] == bact.get(bid, ""):
+			return a
+	return b["acts"][0]
+
+
+static func coef(face: String, sym: String) -> float:
+	if face == "B":
+		return 0.5
+	if face == sym:
+		return 2.0
+	return 0.25
+
+
+## Сколько очков даст кубик di на постройке bid.
+func preview(bid: String, di: int) -> int:
+	var d: Dictionary = pool[di]
+	var a := act_of(bid)
+	var k: float
+	if a["kind"] == "build":
+		k = 2.0 if d["face"] == a["sym"] else 1.0
+	else:
+		k = coef(d["face"], a["sym"])
+	if bid == "rite" and d["src"] == "harak" and d["face"] == "M":
+		k = 3.0
+	var v := int(floor(float(a["base"]) * k))
+	if bid == "prep" and d["src"] == "sotnik" and d["face"] == "W":
+		v += 1
+	if bid == "yar" and a["kind"] == "silver" and d["src"] == "pisar" and d["face"] == "T":
+		v += 2
+	return v
+
+
+func keys_of(id: String) -> Array:
+	return place.keys().filter(func(k): return str(k).begins_with(id + ":"))
+
+
+func filled(id: String) -> int:
+	return keys_of(id).size()
+
+
+## Ключ первой свободной ячейки постройки или "" если всё занято.
+func first_free_slot(bid: String) -> String:
+	for i in slot_count(bid):
+		var k := "%s:%d" % [bid, i]
+		if not place.has(k):
+			return k
+	return ""
+
+
+func die_busy(i: int) -> bool:
+	return place.values().has(i)
+
+
+func free_dice() -> int:
+	var n := 0
+	for i in pool.size():
+		if not die_busy(i):
+			n += 1
+	return n
+
+
+func slot_on(b: Dictionary) -> bool:
+	return b["id"] != "rite" or mill["st"] == "new"
+
+
+func has_free_slot(b: Dictionary) -> bool:
+	return slot_on(b) and (built(b["id"]) or laid.get(b["id"], false)) and filled(b["id"]) < slot_count(b["id"])
+
+
+func jobs_of(id: String) -> Array:
+	var out: Array = []
+	for k in keys_of(id):
+		if job.has(k):
+			out.append(job[k])
+	out.sort_custom(func(a, b): return a["t1"] < b["t1"])
+	return out
+
+
+func can_pay(cost: Dictionary) -> bool:
+	for k in cost:
+		if r[k] < int(cost[k]):
+			return false
+	return true
+
+
+func pay(cost: Dictionary) -> void:
+	for k in cost:
+		r[k] -= int(cost[k])
+
+
+func carve_cost(did: String) -> int:
+	return data.num("carve_base") + data.num("carve_step") * int(edits.get(did, 0))
+
+
+# ---------- отряды ----------
+
+## Шанс успеха. Формулы А/Б/В как в симуляторе.
+static func chance(req: Dictionary, sum: Dictionary, f: String) -> float:
+	if req.is_empty():
+		return 0.95
+	var cov: Array = []
+	for k in req:
+		cov.append(minf(float(sum.get(k, 0)) / float(req[k]), 1.0))
+	var p: float
+	if f == "A":
+		var deficit := 0.0
+		for k in req:
+			deficit += maxf(0.0, float(req[k]) - float(sum.get(k, 0)))
+		p = 0.95 - 0.08 * deficit
+	elif f == "B":
+		var lo := 1.0
+		for v in cov:
+			lo = minf(lo, v)
+		p = 0.10 + 0.85 * lo
+	else:
+		var avg := 0.0
+		for v in cov:
+			avg += v
+		avg /= cov.size()
+		p = 0.05 + 0.90 * avg * avg
+	return clampf(p, 0.05, 0.95)
+
+
+func squad_sum(ids: Array, with_prep: bool) -> Dictionary:
+	var s := {}
+	for k in data.stats:
+		s[k] = 0
+	for id in ids:
+		var e := effective(comp(id))
+		for k in data.stats:
+			s[k] += e[k]
+	if with_prep and prep_bank > 0:
+		s[prep_stat] += prep_bank
+	return s
+
+
+func full_req(m: Dictionary) -> Dictionary:
+	var out: Dictionary = (m["req"] as Dictionary).duplicate()
+	out.merge(m["hid"], true)
+	return out
+
+
+func known_req(m: Dictionary) -> Dictionary:
+	var out: Dictionary = (m["req"] as Dictionary).duplicate()
+	for k in m["hid"]:
+		if ms[m["id"]]["rev"].get(k, false):
+			out[k] = m["hid"][k]
+	return out
+
+
+func has_hidden(m: Dictionary) -> bool:
+	for k in m["hid"]:
+		if not ms[m["id"]]["rev"].get(k, false):
+			return true
+	return false
+
+
+func expedition_for(mid: String) -> Dictionary:
+	for e in expeditions:
+		if e["m"] == mid:
+			return e
+	return {}
+
+
+func mission_available(m: Dictionary) -> bool:
+	return built("niva") and day >= mission_from(m) \
+		and (not m.has("inb") or built(m["inb"])) \
+		and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
+
+
+# ---------- журнал ----------
+
+func add_log(t: String) -> void:
+	log_lines.push_front("д. %d  %s" % [int(day), t])
+	if log_lines.size() > 300:
+		log_lines.resize(300)
+
+
+func report(t: String) -> void:
+	add_log(t)
+	reported.emit(t)
+
+
+# ---------- действия игрока ----------
+
+func select_die(i: int) -> void:
+	if over or die_busy(i):
+		return
+	sel = -1 if sel == i else i
+	changed.emit()
+
+
+func set_speed(v: int) -> void:
+	if over:
+		return
+	speed = v
+	changed.emit()
+
+
+func lay_plot(bid: String) -> bool:
+	var b := data.building(bid)
+	if over or laid.get(bid, false) or not can_pay(b["cost"]):
+		return false
+	pay(b["cost"])
+	laid[bid] = true
+	add_log("Заложена постройка: %s." % b["name"])
+	changed.emit()
+	return true
+
+
+func set_action(bid: String, act_id: String) -> void:
+	if filled(bid) > 0:
+		return
+	bact[bid] = act_id
+	changed.emit()
+
+
+## Нажатие на ячейку: поставить выбранный кубик или отменить дело.
+func cell_click(key: String) -> void:
+	if over:
+		return
+	var bid := key.split(":")[0]
+	var b := data.building(bid)
+	if place.has(key):
+		add_log("%s: дело отменено." % b["name"])
+		place.erase(key)
+		job.erase(key)
+	elif sel >= 0 and slot_on(b):
+		var ac := act_of(bid)
+		var kind: String = ac["kind"]
+		job[key] = {"di": sel, "v": preview(bid, sel), "kind": kind, "stat": ac.get("stat", ""),
+			"tr": train_target.get(bid, ""), "t0": day, "t1": day + duration(kind)}
+		place[key] = sel
+		sel = -1
+	else:
+		return
+	changed.emit()
+
+
+func carve_face(did: String, idx: int, sym: String) -> bool:
+	var cost := carve_cost(did)
+	if over or r["silver"] < cost:
+		return false
+	r["silver"] -= cost
+	var old: String = faces[did][idx]
+	faces[did][idx] = sym
+	edits[did] = int(edits.get(did, 0)) + 1
+	add_log("Резьба: кубик %s, грань %s → %s." % [data.die_def(did)["name"], data.symbols[old], data.symbols[sym]])
+	changed.emit()
+	return true
+
+
+func can_reroll() -> bool:
+	return not over and day >= reroll_at and sel >= 0 and not die_busy(sel)
+
+
+func reroll() -> void:
+	if not can_reroll():
+		return
+	var d: Dictionary = pool[sel]
+	d["face"] = _roll_face(d["src"])
+	reroll_at = day + week_len()
+	add_log("Атаман перебросил кубик: %s." % data.symbols[d["face"]])
+	changed.emit()
+
+
+func reveal(mid: String, stat: String) -> void:
+	if scout_pts < data.num("scout_reveal_cost"):
+		return
+	ms[mid]["rev"][stat] = true
+	scout_pts -= data.num("scout_reveal_cost")
+	changed.emit()
+
+
+func buy_iron() -> void:
+	if r["silver"] < 3:
+		return
+	r["silver"] -= 3
+	r["iron"] += 1
+	changed.emit()
+
+
+func sell_grain() -> void:
+	if r["grain"] < 2:
+		return
+	r["grain"] -= 2
+	r["silver"] += 1
+	changed.emit()
+
+
+func hire_veteran() -> void:
+	var c := comp(data.hire["id"])
+	var price := int(data.hire["silver"])
+	if c["joined"] or r["silver"] < price:
+		return
+	r["silver"] -= price
+	c["joined"] = true
+	add_log("%s нанят." % c["n"])
+	changed.emit()
+
+
+func order_item(item_id: String) -> void:
+	var it: Dictionary = data.items[item_id]
+	if not order.is_empty() or not can_pay(it["cost"]):
+		return
+	pay(it["cost"])
+	order = {"it": item_id, "p": 0}
+	changed.emit()
+
+
+func mill_choice(v: String) -> void:
+	if mill["st"] != "new" or mill["p"] < data.num("mill_points"):
+		return
+	if v == "holy":
+		if r["silver"] < data.num("mill_holy_silver"):
+			return
+		r["silver"] -= data.num("mill_holy_silver")
+	if v == "burn":
+		r["wood"] += 4
+	mill["st"] = v
+	for k in keys_of("rite"):
+		place.erase(k)
+		job.erase(k)
+	add_log({"use": "Мельницу оставили молоть.", "holy": "Мельницу освятили.", "burn": "Мельницу сожгли."}[v])
+	changed.emit()
+
+
+func toggle_squad(id: String, slots: int) -> void:
+	if squad.has(id):
+		squad.erase(id)
+	elif squad.size() < slots and is_free(comp(id)):
+		squad.append(id)
+	changed.emit()
+
+
+func clear_squad() -> void:
+	squad = []
+
+
+func launch(mid: String) -> void:
+	var m := data.mission(mid)
+	if squad.is_empty() or not mission_available(m):
+		return
+	var p := chance(full_req(m), squad_sum(squad, true), formula)
+	prep_bank = 0
+	expeditions.append({"m": mid, "ids": squad.duplicate(), "t0": day, "t1": day + mission_dur(m), "p": p})
+	var names: PackedStringArray = []
+	for id in squad:
+		comp(id)["away"] = true
+		trips[id] = int(trips.get(id, 0)) + 1
+		names.append(comp(id)["n"])
+	add_log("Отряд (%s) выступил: «%s»." % [", ".join(names), m["name"]])
+	squad = []
+	changed.emit()
+
+
+func raise_stat(cid: String, stat: String) -> void:
+	var c := comp(cid)
+	if c["pts"] <= 0:
+		return
+	c["st"][stat] += 1
+	c["pts"] -= 1
+	changed.emit()
+
+
+func equip(cid: String, item_id: String) -> void:
+	var c := comp(cid)
+	if c["item"] != "":
+		stash.append(c["item"])
+	c["item"] = item_id
+	if item_id != "":
+		stash.erase(item_id)
+	changed.emit()
+
+
+# ---------- течение времени ----------
+
+## Вызывается каждый кадр: delta в секундах реального времени.
+func tick(delta: float) -> void:
+	if over or speed == 0 or delta <= 0.0:
+		return
+	advance(delta * speed / float(data.num("day_seconds")))
+
+
+## Продвинуть время на dd дней, обработав все события по порядку.
+## Возвращает true, если случилось что-то, что меняет интерфейс.
+func advance(dd: float) -> bool:
+	var target := minf(float(end_day()), day + dd)
+	var ch := false
+	while true:
+		var ev := _next_event()
+		if ev.is_empty() or ev["t"] > target:
+			break
+		day = maxf(day, ev["t"])
+		ch = true
+		match ev["type"]:
+			"job":
+				_finish_job(ev["key"])
+			"exp":
+				expeditions.erase(ev["e"])
+				_finish_expedition(ev["e"])
+			"week":
+				next_week += week_len()
+				_week()
+			"mill":
+				mill["st"] = "new"
+				report("На краю поля появилась мельница без мельника.")
+			"unlock":
+				var m: Dictionary = ev["m"]
+				unl[m["id"]] = true
+				report("Туман рассеялся: «%s»." % m.get("loc", m["name"]))
+	day = target
+	if day >= end_day() and not over:
+		over = true
+		speed = 0
+		report("Партия окончена победой." if won else "Партия окончена.")
+		ch = true
+	if ch:
+		squad = squad.filter(func(id): return is_free(comp(id)))
+		if sel >= 0 and die_busy(sel):
+			sel = -1
+		changed.emit()
+	return ch
+
+
+func _next_event() -> Dictionary:
+	var evs: Array = []
+	for k in job:
+		evs.append({"t": float(job[k]["t1"]), "type": "job", "key": k})
+	for e in expeditions:
+		evs.append({"t": float(e["t1"]), "type": "exp", "e": e})
+	evs.append({"t": next_week, "type": "week"})
+	if mill["st"] == "none":
+		evs.append({"t": float(data.num("mill_day")), "type": "mill"})
+	for m in data.missions:
+		if not unl.get(m["id"], false):
+			evs.append({"t": float(mission_from(m)), "type": "unlock", "m": m})
+	var best := {}
+	for ev in evs:
+		if best.is_empty() or ev["t"] < best["t"]:
+			best = ev
+	return best
+
+
+func _roll_face(did: String) -> String:
+	var f: Array = faces[did] if faces.has(did) else data.die_def(did)["faces"]
+	return f[rng.randi_range(0, f.size() - 1)]
+
+
+func _finish_job(key: String) -> void:
+	var j: Dictionary = job[key]
+	var id := key.split(":")[0]
+	var b := data.building(id)
+	var v: int = j["v"]
+	match j["kind"]:
+		"grain":
+			r["grain"] += v
+			add_log("%s: +%d зерна." % [b["name"], v])
+		"wood":
+			r["wood"] += v
+			add_log("%s: +%d дерева." % [b["name"], v])
+		"silver":
+			r["silver"] += v
+			add_log("%s: +%d серебра." % [b["name"], v])
+		"work":
+			if not order.is_empty():
+				order["p"] += v
+				var it: Dictionary = data.items[order["it"]]
+				if order["p"] >= int(it["w"]):
+					stash.append(order["it"])
+					report("Кузница выковала: %s." % it["n"])
+					order = {}
+		"up":
+			up[id] = int(up.get(id, 0)) + v
+			if up[id] >= data.num("upgrade_points"):
+				if r["wood"] >= data.num("upgrade_wood"):
+					r["wood"] -= data.num("upgrade_wood")
+					up[id] = 0
+					lvl[id] += 1
+					var extra := ""
+					if b.has("bonus") and lvl[id] == 2:
+						extra = ": +1 %s всем соратникам" % data.stat_names[b["bonus"]]
+					report("Постройка «%s» улучшена до уровня %d%s." % [b["name"], lvl[id], extra])
+				else:
+					report("%s: улучшение ждёт %d дерева." % [b["name"], data.num("upgrade_wood")])
+		"tr":
+			var c := comp(j["tr"])
+			if not c.is_empty() and not c["dead"] and c["joined"]:
+				var stat: String = j["stat"]
+				c["tr"][stat] = int(c["tr"].get(stat, 0)) + v
+				while c["tr"][stat] >= data.num("train_points"):
+					c["tr"][stat] -= data.num("train_points")
+					c["st"][stat] += 1
+					report("%s: %s +1 (%s)." % [c["n"], data.stat_names[stat], b["name"]])
+		"build":
+			if not built(id):
+				up[id] = int(up.get(id, 0)) + v
+				if up[id] >= data.num("build_points_needed"):
+					up[id] = 0
+					lvl[id] = 1
+					report("Построено: %s." % b["name"])
+		"scout":
+			scout_pts += v
+			add_log("Дозор: +%d очков." % v)
+		"prep":
+			prep_bank += v
+			report("Сотник подготовил отряд: +%d %s к следующему выходу." % [prep_bank, data.stat_names[prep_stat]])
+		"reestr":
+			reg += v
+			if reg >= data.num("reestr_points"):
+				var nx := ""
+				for rid in data.recruits:
+					var rc := comp(rid)
+					if not rc["joined"] and not rc["dead"]:
+						nx = rid
+						break
+				if nx != "":
+					reg -= data.num("reestr_points")
+					comp(nx)["joined"] = true
+					report("В курень пришёл новобранец: %s, %s." % [comp(nx)["n"], comp(nx)["role"]])
+				else:
+					reg = data.num("reestr_points")
+		"rite":
+			if mill["st"] == "new":
+				var p0: int = mill["p"]
+				mill["p"] += v
+				if p0 < data.num("mill_points") and mill["p"] >= data.num("mill_points"):
+					report("Характерник разгадал мельницу. Реши её судьбу.")
+	var d: Dictionary = pool[j["di"]]
+	place.erase(key)
+	job.erase(key)
+	d["face"] = _roll_face(d["src"])
+	add_log("Кубик %s свободен: %s." % [data.die_def(d["src"])["name"], data.symbols[d["face"]]])
+
+
+func _week() -> void:
+	var g := 0
+	if built("niva") and filled("niva") == 0:
+		g += data.num("idle_niva_grain")
+	if mill["st"] == "use":
+		g += 6
+	if mill["st"] == "holy":
+		g += 3
+	r["grain"] += g
+	if mill["st"] == "use":
+		mill["weeks"] += 1
+		if mill["weeks"] % 3 == 0:
+			var cs := camp().filter(func(c): return not c["away"])
+			if not cs.is_empty():
+				var c: Dictionary = cs[rng.randi_range(0, cs.size() - 1)]
+				if rng.randf() < 0.1:
+					c["dead"] = true
+					report("%s уходит ночью к жерновам и не возвращается." % c["n"])
+				else:
+					c["st"]["end"] = maxi(0, c["st"]["end"] - 1)
+					report("%s тоскует у мельницы: Стойкость −1." % c["n"])
+	var eaters := camp().size()
+	r["grain"] -= eaters
+	add_log("Припасы: +%d зерна, съедено %d." % [g, eaters])
+	if r["grain"] < 0:
+		r["grain"] = 0
+		var cs2 := camp().filter(func(c): return not c["away"])
+		if not cs2.is_empty():
+			var c2: Dictionary = cs2[rng.randi_range(0, cs2.size() - 1)]
+			c2["joined"] = false
+			report("Голод: %s уходит из лагеря." % c2["n"])
+
+
+func _apply_reward(rew: Dictionary, half: bool) -> void:
+	for k in GameData.RESOURCES:
+		if rew.has(k):
+			var v := int(rew[k])
+			r[k] += floori(v / 2.0) if half else v
+	if half:
+		return
+	if rew.has("item"):
+		stash.append(rew["item"])
+	if rew.has("hire"):
+		var c := comp(rew["hire"])
+		c["joined"] = true
+		report("%s присоединяется к отряду." % c["n"])
+
+
+func _finish_expedition(e: Dictionary) -> void:
+	var m := data.mission(e["m"])
+	var roll := rng.randi_range(1, 100)
+	var p := int(round(e["p"] * 100.0))
+	for id in e["ids"]:
+		comp(id)["away"] = false
+	if roll <= p:
+		_apply_reward(m["rew"], false)
+		ms[m["id"]]["done"] = true
+		if m["rew"].has("win"):
+			won = true
+		for id in e["ids"]:
+			comp(id)["xp"] += 2
+		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, m["rt"]])
+	elif roll <= p + 15:
+		_apply_reward(m["rew"], true)
+		for id in e["ids"]:
+			comp(id)["xp"] += 1
+		report("Частичный успех: «%s» (бросок %d, шанс %d%%). Половина награды." % [m["name"], roll, p])
+	else:
+		var t: PackedStringArray = []
+		for id in e["ids"]:
+			var c := comp(id)
+			c["xp"] += 1
+			if rng.randf() < 0.1:
+				c["dead"] = true
+				t.append(c["n"] + ": гибель")
+			elif rng.randf() < 0.25:
+				c["inj_until"] = day + data.num("injury_days")
+				t.append(c["n"] + ": ранение")
+		var tail: String = ", ".join(t) if t.size() > 0 else "Все вернулись целыми"
+		report("Провал: «%s» (бросок %d, шанс %d%%). %s." % [m["name"], roll, p, tail])
+	for id in e["ids"]:
+		var c := comp(id)
+		while c["xp"] >= 8:
+			c["xp"] -= 8
+			c["pts"] += 1

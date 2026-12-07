@@ -1,0 +1,23 @@
+{
+  "stats": ["war", "end", "cun", "inf", "kno"],
+  "stat_names": {"war": "Война", "end": "Стойкость", "cun": "Хитрость", "inf": "Влияние", "kno": "Знание"},
+  "companions": [
+    {"id": "ost", "n": "Остап", "role": "рубака", "st": [6, 4, 1, 1, 0], "joined": true},
+    {"id": "mir", "n": "Мирон", "role": "пластун", "st": [3, 3, 6, 0, 1], "joined": true},
+    {"id": "gor", "n": "Гордий", "role": "обозник", "st": [1, 2, 2, 6, 1], "joined": true},
+    {"id": "yar", "n": "Ярина", "role": "знахарка", "st": [0, 3, 1, 2, 6], "joined": true},
+    {"id": "tar", "n": "Тарас", "role": "бывалый", "st": [3, 3, 2, 2, 2], "joined": false},
+    {"id": "luk", "n": "Лукьян", "role": "семинарист", "st": [1, 2, 1, 3, 5], "joined": false},
+    {"id": "sem", "n": "Семён", "role": "новобранец", "st": [2, 2, 2, 1, 1], "joined": false},
+    {"id": "dan", "n": "Данило", "role": "охотник", "st": [2, 3, 4, 0, 1], "joined": false},
+    {"id": "ole", "n": "Олекса", "role": "бывший шинкарь", "st": [1, 1, 2, 5, 2], "joined": false}
+  ],
+  "recruits": ["sem", "dan", "ole"],
+  "hire": {"id": "tar", "silver": 10},
+  "items": {
+    "saber": {"n": "Сабля", "s": "war", "cost": {"iron": 2, "wood": 1}, "w": 8},
+    "coat": {"n": "Кожух", "s": "end", "cost": {"wood": 2, "silver": 2}, "w": 4},
+    "cloak": {"n": "Тёмный плащ", "s": "cun", "cost": {"silver": 3}, "w": 4},
+    "amulet": {"n": "Оберег", "s": "kno", "cost": {"iron": 1}, "w": 4}
+  }
+}
