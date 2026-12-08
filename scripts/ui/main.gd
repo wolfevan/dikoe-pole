@@ -695,8 +695,9 @@ func _detail_building(b: Dictionary) -> void:
 			_p("%d очков учёбы дают +1 к %s." % [g.data.num("train_points"), g.data.stat_names[stat]])
 	if ac["kind"] == "up":
 		var bonus: String = " и +1 %s всем соратникам" % g.data.stat_names[b["bonus"]] if b.has("bonus") else ""
-		_p("Улучшение: %d/%d очков, потом %d дерева (есть %d). Уровень II даёт вторую ячейку%s." % [
-			int(g.up.get(id, 0)), g.data.num("upgrade_points"), g.data.num("upgrade_wood"), g.r["wood"], bonus])
+		_p("Улучшение: %d/%d очков, потом %d дерева (есть %d) и %d серебра (есть %d). Уровень II даёт вторую ячейку%s." % [
+			int(g.up.get(id, 0)), g.data.num("upgrade_points"), g.data.num("upgrade_wood"), g.r["wood"],
+			g.data.num("upgrade_silver"), g.r["silver"], bonus])
 	elif b.has("bonus") and g.lvl[id] < 2:
 		_p("На уровне II постройка даст всем соратникам +1 %s." % g.data.stat_names[b["bonus"]], C_DIM)
 	if id == "prep":

@@ -10,6 +10,7 @@
   "plot_slots": 2,
   "upgrade_points": 12,
   "upgrade_wood": 6,
+  "upgrade_silver": 8,
   "train_points": 8,
   "reestr_points": 12,
   "mill_day": 12,
@@ -22,6 +23,6 @@
   "injury_days": 9,
   "success_formula": "A",
   "xp": {"success": 2, "partial": 1, "fail": 1, "per_point": 8},
-  "risk": {"partial_band": 15, "death": 0.1, "injury": 0.25},
+  "risk": {"partial_band": 15, "death": 0.05, "injury": 0.25},
   "mill": {"use_grain": 6, "holy_grain": 3, "burn_wood": 4, "longing_every": 3, "vanish_chance": 0.1}
 }

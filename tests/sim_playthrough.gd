@@ -101,6 +101,8 @@ func think() -> void:
 					_prepare(rc)
 			"upgrade":
 				g.set_action(st["building"], "up")
+	if not g.comp(g.data.hire["id"])["joined"] and g.r["silver"] >= int(g.data.hire["silver"]) + 5:
+		g.hire_veteran()
 	_feed_dice(st)
 	_gear()
 	_missions(st)
@@ -148,7 +150,7 @@ func _feed_dice(st: Dictionary) -> void:
 			if a != "" and g.filled(id) == 0:
 				g.set_action(id, a)
 			want.append(id)
-	want += ["del", "yar", "niva", "plac", "reestr", "prep", "sloboda", "znahar"]
+	want += ["del", "yar", "niva", "plac", "scout", "reestr", "prep", "sloboda", "znahar"]
 	for i in g.pool.size():
 		if g.die_busy(i):
 			continue
@@ -158,6 +160,12 @@ func _feed_dice(st: Dictionary) -> void:
 				continue
 			if bid in ["sloboda", "znahar"] and not g.orders.has(bid) and g.filled(bid) == 0:
 				g.set_action(bid, "p")
+			if bid == "scout" and g.filled(bid) == 0:
+				g.set_action("scout", "t")
+				var sc := g.camp().filter(func(c): return not c["away"])
+				sc.sort_custom(func(a, b): return a["st"]["cun"] > b["st"]["cun"])
+				if not sc.is_empty():
+					g.train_target["scout"] = sc[0]["id"]
 			if bid == "plac" and g.filled(bid) == 0 and g.act_of(bid)["kind"] != "up":
 				var cand := g.camp().filter(func(c): return not c["away"])
 				if not cand.is_empty():

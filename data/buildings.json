@@ -20,7 +20,7 @@
     {"id": "yar", "name": "Ярмарка", "need": "del", "cost": {"wood": 4}, "x": 66, "y": 70, "bonus": "inf",
      "desc": "Торг с проезжими купцами. Здесь же учат торговаться и договариваться.",
      "acts": [
-       {"id": "p", "n": "Торговать", "sym": "T", "base": 4, "kind": "silver"},
+       {"id": "p", "n": "Торговать", "sym": "T", "base": 3, "kind": "silver"},
        {"id": "t", "n": "Учить торговцев", "sym": "T", "base": 4, "kind": "tr", "stat": "inf"},
        {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
     {"id": "plac", "name": "Плац", "need": "kuz", "cost": {"wood": 4}, "x": 58, "y": 34, "bonus": "war",

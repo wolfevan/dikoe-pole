@@ -1011,8 +1011,9 @@ func _finish_job(key: String) -> void:
 		"up":
 			up[id] = int(up.get(id, 0)) + v
 			if up[id] >= data.num("upgrade_points"):
-				if r["wood"] >= data.num("upgrade_wood"):
+				if r["wood"] >= data.num("upgrade_wood") and r["silver"] >= data.num("upgrade_silver"):
 					r["wood"] -= data.num("upgrade_wood")
+					r["silver"] -= data.num("upgrade_silver")
 					up[id] = 0
 					lvl[id] += 1
 					var extra := ""
@@ -1020,7 +1021,7 @@ func _finish_job(key: String) -> void:
 						extra = ": +1 %s всем соратникам" % data.stat_names[b["bonus"]]
 					report("Постройка «%s» улучшена до уровня %d%s." % [b["name"], lvl[id], extra])
 				else:
-					report("%s: улучшение ждёт %d дерева." % [b["name"], data.num("upgrade_wood")])
+					report("%s: улучшение ждёт %d дерева и %d серебра." % [b["name"], data.num("upgrade_wood"), data.num("upgrade_silver")])
 		"tr":
 			var c := comp(j["tr"])
 			if not c.is_empty() and not c["dead"] and c["joined"]:
