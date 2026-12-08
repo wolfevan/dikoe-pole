@@ -185,7 +185,10 @@ func _build_layout() -> void:
 	right.add_theme_stylebox_override("panel", _box(C_PANEL, 10))
 	body.add_child(right)
 	detail_scroll = ScrollContainer.new()
-	detail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	# SHOW_NEVER, а не DISABLED: при DISABLED широкая кнопка внутри растягивала
+	# всю правую панель за край окна.
+	detail_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	right.clip_contents = true
 	right.add_child(detail_scroll)
 	detail = VBoxContainer.new()
 	detail.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -925,6 +928,8 @@ func _detail_quest(m: Dictionary) -> void:
 		cb.button_pressed = picked
 		cb.disabled = not g.is_free(c) or (not picked and g.squad.size() >= slots)
 		cb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cb.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		cb.custom_minimum_size = Vector2(200, 0)
 		grid.add_child(cb)
 	detail.add_child(grid)
 	var sum := g.squad_sum(g.squad, true)
