@@ -1546,7 +1546,7 @@ func _art(path: String) -> Texture2D:
 		return _art_cache[path]
 	var tex: Texture2D = null
 	for ext in [".png", ".jpg", ".webp"]:
-		var full := "res://art/" + path + ext
+		var full: String = "res://art/" + path + ext
 		if ResourceLoader.exists(full):
 			tex = load(full)
 			break
