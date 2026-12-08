@@ -24,6 +24,7 @@ var bact := {}
 var train_target := {}
 var up := {}
 var pool: Array = []
+var advisors: Array = []   ## id кубиков советников, которые уже в совете
 var sel := -1
 var place := {}
 var job := {}
@@ -31,8 +32,9 @@ var reroll_at := 0.0
 var prep_bank := 0
 var prep_stat := "war"
 var scout_pts := 0
-var order := {}
-var stash: Array = []
+var orders := {}        ## заказы в постройках: id постройки -> {"r": id рецепта, "p": очки работы}
+var crafted := {}       ## сколько раз сделан каждый рецепт
+var stash: Array = []   ## снаряжение на складе (id предметов)
 var mill := {}
 var ms := {}
 var expeditions: Array = []
@@ -75,7 +77,7 @@ func reset(with_prologue: bool = true) -> void:
 	next_week = float(week_len())
 	r = {}
 	var sr: Dictionary = data.balance["start_resources"]
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		r[k] = int(sr.get(k, 0))
 	lvl = {}
 	for b in data.buildings:
@@ -90,8 +92,7 @@ func reset(with_prologue: bool = true) -> void:
 	train_target = {}
 	up = {}
 	pool = []
-	for d in data.dice:
-		pool.append({"src": d["id"], "face": _roll_face(d["id"])})
+	advisors = []
 	sel = -1
 	place = {}
 	job = {}
@@ -99,13 +100,14 @@ func reset(with_prologue: bool = true) -> void:
 	prep_bank = 0
 	prep_stat = "war"
 	scout_pts = 0
-	order = {}
+	orders = {}
+	crafted = {}
 	stash = []
 	mill = {"st": "none", "p": 0, "weeks": 0}
 	ms = {}
 	unl = {}
 	for m in data.missions:
-		ms[m["id"]] = {"done": false, "rev": {}}
+		ms[m["id"]] = {"done": false, "rev": {}, "next": 0.0}
 		if mission_from(m) <= 0:
 			unl[m["id"]] = true
 	expeditions = []
@@ -121,7 +123,7 @@ func reset(with_prologue: bool = true) -> void:
 		for i in data.stats.size():
 			st[data.stats[i]] = int(c["st"][i])
 		comps.append({"id": c["id"], "n": c["n"], "role": c["role"], "st": st, "tr": {},
-			"item": "", "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
+			"gear": {}, "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
 			"joined": bool(c["joined"]), "dead": false})
 	story_on = true
 	steps_done = {}
@@ -137,8 +139,13 @@ func reset(with_prologue: bool = true) -> void:
 	else:
 		chapter = chapter_index("c1")
 		created = true
-		camp_name = "Урочище у брода"
-	add_log("День 0. Отряд разбил лагерь в Диком поле.")
+		camp_name = str(data.story.get("default_camp_name", "Урочище у брода"))
+	# Совет: стартовые кубики плюс советники из уже пройденных глав (если пролог пропущен).
+	var earned := advisors_before(chapter)
+	for d in data.dice:
+		if d.get("start", false) or earned.has(d["id"]):
+			_add_advisor(d["id"])
+	add_log(str(data.story.get("start_log", "День 0. Отряд разбил лагерь в Диком поле.")))
 	_emit()
 
 
@@ -157,7 +164,7 @@ func duration(kind: String) -> int:
 
 
 func mission_from(m: Dictionary) -> int:
-	return (int(m["from"]) - 1) * week_len()
+	return (int(m.get("from", 1)) - 1) * week_len()
 
 
 func mission_dur(m: Dictionary) -> int:
@@ -184,9 +191,10 @@ func is_free(c: Dictionary) -> bool:
 ## Характеристики с учётом снаряжения и бонусов построек II уровня.
 func effective(c: Dictionary) -> Dictionary:
 	var e: Dictionary = (c["st"] as Dictionary).duplicate()
-	if c["item"] != "":
-		var it: Dictionary = data.items[c["item"]]
-		e[it["s"]] += 2
+	for slot in c["gear"]:
+		var it: Dictionary = data.items.get(c["gear"][slot], {})
+		for k in it.get("st", {}):
+			e[k] += int(it["st"][k])
 	for b in data.buildings:
 		if b.has("bonus") and lvl[b["id"]] >= 2:
 			e[b["bonus"]] += 1
@@ -284,6 +292,8 @@ func free_dice() -> int:
 
 
 func slot_on(b: Dictionary) -> bool:
+	if b.has("adv") and not advisors.has(b["adv"]):
+		return false
 	return b["id"] != "rite" or mill["st"] == "new"
 
 
@@ -386,12 +396,27 @@ func expedition_for(mid: String) -> Dictionary:
 	return {}
 
 
-func mission_available(m: Dictionary) -> bool:
+## Задание видно на карте: его глава уже наступила (иначе там туман).
+func mission_open(m: Dictionary) -> bool:
 	if m.get("story", false):
-		return story_mission_open(m["id"]) and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
-	return built("niva") and day >= mission_from(m) \
-		and (not m.has("inb") or built(m["inb"])) \
-		and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
+		return story_mission_open(m["id"])
+	if m.has("ch") and chapter < chapter_index(m["ch"]):
+		return false
+	return day >= mission_from(m)
+
+
+## Поручение отдыхает после выполнения: сколько дней ещё ждать.
+func mission_cooldown(m: Dictionary) -> float:
+	return maxf(0.0, float(ms[m["id"]].get("next", 0.0)) - day)
+
+
+func mission_available(m: Dictionary) -> bool:
+	if ms[m["id"]]["done"] or not expedition_for(m["id"]).is_empty():
+		return false
+	if m.get("story", false):
+		return story_mission_open(m["id"])
+	return built("niva") and mission_open(m) and mission_cooldown(m) <= 0.0 \
+		and (not m.has("inb") or built(m["inb"]))
 
 
 # ---------- пролог и главы ----------
@@ -421,6 +446,10 @@ func step_done(st: Dictionary) -> bool:
 			return built(st["building"])
 		"name_camp":
 			return camp_name != ""
+		"craft":
+			return int(crafted.get(st["recipe"], 0)) > 0
+		"upgrade":
+			return int(lvl.get(st["building"], 0)) >= int(st.get("level", 2))
 	return false
 
 
@@ -478,6 +507,8 @@ func play_scene(step_id: String, choice: int) -> void:
 	var sc := scene_def(st["scene"])
 	var fx: Dictionary = sc["choices"][choice]["fx"]
 	_apply_fx(fx)
+	if st.has("advisor"):
+		join_advisor(st["advisor"])
 	steps_done[step_id] = true
 	add_log("Сценка: «%s»." % sc["title"])
 	_emit()
@@ -487,9 +518,11 @@ func _apply_fx(fx: Dictionary) -> void:
 	for k in ["vera", "starina"]:
 		if fx.has(k):
 			align[k] += int(fx[k])
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		if fx.has(k):
 			r[k] += int(fx[k])
+	if fx.has("advisor"):
+		join_advisor(str(fx["advisor"]))
 	if fx.has("join"):
 		var ids: Array = fx["join"] if fx["join"] is Array else [fx["join"]]
 		for id in ids:
@@ -497,6 +530,65 @@ func _apply_fx(fx: Dictionary) -> void:
 			if not c.is_empty() and not c["joined"]:
 				c["joined"] = true
 				report("%s, %s, присоединяется к отряду." % [c["n"], c["role"]])
+
+
+# ---------- совет ----------
+
+func has_advisor(did: String) -> bool:
+	return advisors.has(did)
+
+
+## Советники, которых дают главы до номера ch (для пропуска пролога).
+func advisors_before(ch: int) -> Array:
+	var out: Array = []
+	var chs: Array = data.story.get("chapters", [])
+	for i in mini(ch, chs.size()):
+		for st in chs[i]["steps"]:
+			if st.has("advisor"):
+				out.append(st["advisor"])
+		var rew: Dictionary = chs[i].get("reward", {})
+		if rew.has("advisor"):
+			out.append(rew["advisor"])
+	return out
+
+
+func _add_advisor(did: String) -> void:
+	if advisors.has(did) or data.die_def(did).is_empty():
+		return
+	advisors.append(did)
+	pool.append({"src": did, "face": _roll_face(did)})
+
+
+## Советник входит в совет и приносит свой кубик.
+func join_advisor(did: String) -> void:
+	if advisors.has(did) or data.die_def(did).is_empty():
+		return
+	_add_advisor(did)
+	report("%s входит в совет. Кубиков у тебя теперь: %d." % [data.die_def(did)["name"], pool.size()])
+
+
+# ---------- генераторы имён ----------
+
+## Случайное название урочища: «прилагательное + существительное» в одном роде.
+func roll_camp_name() -> String:
+	var cn: Dictionary = data.story.get("camp_names", {})
+	var adj: Array = cn.get("adj", [])
+	var noun: Array = cn.get("noun", [])
+	if adj.is_empty() or noun.is_empty():
+		return ""
+	var nn: Dictionary = noun[rng.randi_range(0, noun.size() - 1)]
+	var aa: Dictionary = adj[rng.randi_range(0, adj.size() - 1)]
+	return "%s %s" % [aa.get(nn["g"], aa["m"]), nn["t"]]
+
+
+## Случайное имя атамана: «имя прозвище».
+func roll_ataman_name() -> String:
+	var an: Dictionary = data.story.get("ataman_names", {})
+	var f: Array = an.get("first", [])
+	var l: Array = an.get("last", [])
+	if f.is_empty() or l.is_empty():
+		return ""
+	return "%s %s" % [f[rng.randi_range(0, f.size() - 1)], l[rng.randi_range(0, l.size() - 1)]]
 
 
 func set_camp_name(n: String) -> void:
@@ -542,6 +634,9 @@ func _check_story() -> void:
 		var nx := current_chapter()
 		if not nx.is_empty():
 			report("Начинается: %s «%s»." % [nx["title"], nx["sub"]])
+			for m in data.missions:
+				if m.get("ch", "") == nx["id"] and not m.get("story", false):
+					report("Туман рассеялся: «%s»." % m.get("loc", m["name"]))
 
 
 func _emit() -> void:
@@ -609,7 +704,7 @@ func cell_click(key: String) -> void:
 	elif sel >= 0 and slot_on(b):
 		var ac := act_of(bid)
 		var kind: String = ac["kind"]
-		job[key] = {"di": sel, "v": preview(bid, sel), "kind": kind, "stat": ac.get("stat", ""),
+		job[key] = {"di": sel, "v": preview(bid, sel), "kind": kind, "stat": ac.get("stat", ""), "res": ac.get("res", ""),
 			"tr": train_target.get(bid, ""), "t0": day, "t1": day + duration(kind)}
 		place[key] = sel
 		sel = -1
@@ -653,20 +748,18 @@ func reveal(mid: String, stat: String) -> void:
 	_emit()
 
 
-func buy_iron() -> void:
-	if r["silver"] < 3:
-		return
-	r["silver"] -= 3
-	r["iron"] += 1
+## Обмен на Ярмарке: сделка номер i из crafting.json → trade.
+func trade_deal(i: int) -> bool:
+	if i < 0 or i >= data.trade.size() or not built("yar"):
+		return false
+	var t: Dictionary = data.trade[i]
+	if not can_pay(t["give"]):
+		return false
+	pay(t["give"])
+	for k in t["get"]:
+		r[k] += int(t["get"][k])
 	_emit()
-
-
-func sell_grain() -> void:
-	if r["grain"] < 2:
-		return
-	r["grain"] -= 2
-	r["silver"] += 1
-	_emit()
+	return true
 
 
 func hire_veteran() -> void:
@@ -680,13 +773,70 @@ func hire_veteran() -> void:
 	_emit()
 
 
-func order_item(item_id: String) -> void:
-	var it: Dictionary = data.items[item_id]
-	if not order.is_empty() or not can_pay(it["cost"]):
-		return
-	pay(it["cost"])
-	order = {"it": item_id, "p": 0}
+# ---------- крафт ----------
+
+## Заказать рецепт в постройке: материалы списываются сразу, кубики потом дают очки работы.
+func order_recipe(bid: String, rid: String) -> bool:
+	var rc := data.recipe(rid)
+	if over or rc.is_empty() or rc["b"] != bid or orders.has(bid) or not built(bid) or not can_pay(rc["cost"]):
+		return false
+	pay(rc["cost"])
+	orders[bid] = {"r": rid, "p": 0}
+	add_log("%s: заказ «%s»." % [data.building(bid)["name"], rc["n"]])
 	_emit()
+	return true
+
+
+## Отменить заказ: материалы возвращаются, сделанная работа пропадает.
+func cancel_order(bid: String) -> void:
+	if not orders.has(bid):
+		return
+	var rc := data.recipe(orders[bid]["r"])
+	for k in rc.get("cost", {}):
+		r[k] += int(rc["cost"][k])
+	orders.erase(bid)
+	_emit()
+
+
+func _craft_progress(bid: String, v: int) -> void:
+	if not orders.has(bid):
+		return
+	var o: Dictionary = orders[bid]
+	o["p"] += v
+	var rc := data.recipe(o["r"])
+	if o["p"] < int(rc["w"]):
+		return
+	orders.erase(bid)
+	crafted[rc["id"]] = int(crafted.get(rc["id"], 0)) + 1
+	for k in rc.get("out", {}):
+		r[k] += int(rc["out"][k])
+	if rc.has("item"):
+		stash.append(rc["item"])
+	report("%s: готово «%s»." % [data.building(bid)["name"], rc["n"]])
+
+
+## Горилка: дело в ячейке заканчивается сразу.
+func rush(key: String) -> bool:
+	if over or not job.has(key) or int(r.get("horilka", 0)) <= 0:
+		return false
+	r["horilka"] -= 1
+	job[key]["t1"] = day
+	add_log("Горилка: дело закончено досрочно.")
+	advance(0.0)
+	_emit()
+	return true
+
+
+## Снадобье лечит рану соратника.
+func heal(cid: String) -> bool:
+	var c := comp(cid)
+	if c.is_empty() or int(r.get("potion", 0)) <= 0 or c["inj_until"] <= day:
+		return false
+	r["potion"] -= 1
+	c["inj_until"] = 0.0
+	report("%s снова в строю: снадобье Ярины помогло." % c["n"])
+	_emit()
+	return true
 
 
 func mill_choice(v: String) -> void:
@@ -697,12 +847,13 @@ func mill_choice(v: String) -> void:
 			return
 		r["silver"] -= data.num("mill_holy_silver")
 	if v == "burn":
-		r["wood"] += 4
+		r["wood"] += int(data.bal("mill", "burn_wood"))
 	mill["st"] = v
 	for k in keys_of("rite"):
 		place.erase(k)
 		job.erase(k)
-	add_log({"use": "Мельницу оставили молоть.", "holy": "Мельницу освятили.", "burn": "Мельницу сожгли."}[v])
+	var chose: Variant = mill_text("chose")
+	add_log(str(chose.get(v, "")) if chose is Dictionary else "")
 	_emit()
 
 
@@ -744,13 +895,20 @@ func raise_stat(cid: String, stat: String) -> void:
 	_emit()
 
 
-func equip(cid: String, item_id: String) -> void:
+## Надеть предмет в ячейку (оружие, одёжа, оберег). item_id "" снимает.
+func equip(cid: String, slot: String, item_id: String) -> void:
 	var c := comp(cid)
-	if c["item"] != "":
-		stash.append(c["item"])
-	c["item"] = item_id
+	if c.is_empty():
+		return
+	if item_id != "" and (not stash.has(item_id) or data.items.get(item_id, {}).get("slot", "") != slot):
+		return
+	var old: String = c["gear"].get(slot, "")
+	if old != "":
+		stash.append(old)
+	c["gear"].erase(slot)
 	if item_id != "":
 		stash.erase(item_id)
+		c["gear"][slot] = item_id
 	_emit()
 
 
@@ -785,13 +943,13 @@ func advance(dd: float) -> bool:
 				_week()
 			"mill":
 				mill["st"] = "new"
-				report("На краю поля появилась мельница без мельника.")
+				report(str(mill_text("appear")))
 			"unlock":
 				var m: Dictionary = ev["m"]
 				unl[m["id"]] = true
 				report("Туман рассеялся: «%s»." % m.get("loc", m["name"]))
 	day = target
-	if day >= end_day() and not over:
+	if (day >= end_day() or won) and not over:
 		over = true
 		speed = 0
 		report("Партия окончена победой." if won else "Партия окончена.")
@@ -843,19 +1001,19 @@ func _finish_job(key: String) -> void:
 		"silver":
 			r["silver"] += v
 			add_log("%s: +%d серебра." % [b["name"], v])
-		"work":
-			if not order.is_empty():
-				order["p"] += v
-				var it: Dictionary = data.items[order["it"]]
-				if order["p"] >= int(it["w"]):
-					stash.append(order["it"])
-					report("Кузница выковала: %s." % it["n"])
-					order = {}
+		"craft":
+			_craft_progress(id, v)
+		"res":
+			var res_id: String = j.get("res", "")
+			if res_id != "":
+				r[res_id] = int(r.get(res_id, 0)) + v
+				add_log("%s: +%d %s." % [b["name"], v, data.res_names.get(res_id, res_id)])
 		"up":
 			up[id] = int(up.get(id, 0)) + v
 			if up[id] >= data.num("upgrade_points"):
-				if r["wood"] >= data.num("upgrade_wood"):
+				if r["wood"] >= data.num("upgrade_wood") and r["silver"] >= data.num("upgrade_silver"):
 					r["wood"] -= data.num("upgrade_wood")
+					r["silver"] -= data.num("upgrade_silver")
 					up[id] = 0
 					lvl[id] += 1
 					var extra := ""
@@ -863,7 +1021,7 @@ func _finish_job(key: String) -> void:
 						extra = ": +1 %s всем соратникам" % data.stat_names[b["bonus"]]
 					report("Постройка «%s» улучшена до уровня %d%s." % [b["name"], lvl[id], extra])
 				else:
-					report("%s: улучшение ждёт %d дерева." % [b["name"], data.num("upgrade_wood")])
+					report("%s: улучшение ждёт %d дерева и %d серебра." % [b["name"], data.num("upgrade_wood"), data.num("upgrade_silver")])
 		"tr":
 			var c := comp(j["tr"])
 			if not c.is_empty() and not c["dead"] and c["joined"]:
@@ -906,7 +1064,7 @@ func _finish_job(key: String) -> void:
 				var p0: int = mill["p"]
 				mill["p"] += v
 				if p0 < data.num("mill_points") and mill["p"] >= data.num("mill_points"):
-					report("Характерник разгадал мельницу. Реши её судьбу.")
+					report(str(mill_text("solved")))
 	var d: Dictionary = pool[j["di"]]
 	place.erase(key)
 	job.erase(key)
@@ -919,22 +1077,22 @@ func _week() -> void:
 	if built("niva") and filled("niva") == 0:
 		g += data.num("idle_niva_grain")
 	if mill["st"] == "use":
-		g += 6
+		g += int(data.bal("mill", "use_grain"))
 	if mill["st"] == "holy":
-		g += 3
+		g += int(data.bal("mill", "holy_grain"))
 	r["grain"] += g
 	if mill["st"] == "use":
 		mill["weeks"] += 1
-		if mill["weeks"] % 3 == 0:
+		if mill["weeks"] % maxi(1, int(data.bal("mill", "longing_every"))) == 0:
 			var cs := camp().filter(func(c): return not c["away"])
 			if not cs.is_empty():
 				var c: Dictionary = cs[rng.randi_range(0, cs.size() - 1)]
-				if rng.randf() < 0.1:
+				if rng.randf() < data.bal("mill", "vanish_chance"):
 					c["dead"] = true
-					report("%s уходит ночью к жерновам и не возвращается." % c["n"])
+					report(str(mill_text("vanish")).format({"name": c["n"]}))
 				else:
 					c["st"]["end"] = maxi(0, c["st"]["end"] - 1)
-					report("%s тоскует у мельницы: Стойкость −1." % c["n"])
+					report(str(mill_text("longing")).format({"name": c["n"]}))
 	var eaters := camp().size()
 	r["grain"] -= eaters
 	add_log("Припасы: +%d зерна, съедено %d." % [g, eaters])
@@ -948,7 +1106,7 @@ func _week() -> void:
 
 
 func _apply_reward(rew: Dictionary, half: bool) -> void:
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		if rew.has(k):
 			var v := int(rew[k])
 			r[k] += floori(v / 2.0) if half else v
@@ -971,31 +1129,48 @@ func _finish_expedition(e: Dictionary) -> void:
 	if roll <= p:
 		_apply_reward(m["rew"], false)
 		ms[m["id"]]["done"] = true
+		if m.get("repeat", 0) > 0:
+			ms[m["id"]]["done"] = false
+			ms[m["id"]]["next"] = day + float(m["repeat"])
 		if m["rew"].has("win"):
 			won = true
 		for id in e["ids"]:
-			comp(id)["xp"] += 2
-		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, m["rt"]])
-	elif roll <= p + 15:
+			comp(id)["xp"] += int(data.bal("xp", "success"))
+		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, data.reward_text(m)])
+	elif roll <= p + int(data.bal("risk", "partial_band")):
 		_apply_reward(m["rew"], true)
+		if m.get("repeat", 0) > 0:
+			ms[m["id"]]["next"] = day + float(m["repeat"])
 		for id in e["ids"]:
-			comp(id)["xp"] += 1
+			comp(id)["xp"] += int(data.bal("xp", "partial"))
 		report("Частичный успех: «%s» (бросок %d, шанс %d%%). Половина награды." % [m["name"], roll, p])
 	else:
 		var t: PackedStringArray = []
 		for id in e["ids"]:
 			var c := comp(id)
-			c["xp"] += 1
-			if rng.randf() < 0.1:
+			c["xp"] += int(data.bal("xp", "fail"))
+			if rng.randf() < data.bal("risk", "death"):
 				c["dead"] = true
 				t.append(c["n"] + ": гибель")
-			elif rng.randf() < 0.25:
+			elif rng.randf() < data.bal("risk", "injury"):
 				c["inj_until"] = day + data.num("injury_days")
 				t.append(c["n"] + ": ранение")
 		var tail: String = ", ".join(t) if t.size() > 0 else "Все вернулись целыми"
 		report("Провал: «%s» (бросок %d, шанс %d%%). %s." % [m["name"], roll, p, tail])
 	for id in e["ids"]:
 		var c := comp(id)
-		while c["xp"] >= 8:
-			c["xp"] -= 8
+		while c["xp"] >= xp_per_point():
+			c["xp"] -= xp_per_point()
 			c["pts"] += 1
+
+
+func xp_per_point() -> int:
+	return maxi(1, int(data.bal("xp", "per_point")))
+
+
+func mill_text(key: String) -> Variant:
+	return data.story.get("mill", {}).get(key, "")
+
+
+func goal_mission() -> Dictionary:
+	return data.mission(str(data.story.get("goal_mission", "brod")))

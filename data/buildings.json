@@ -1,5 +1,5 @@
 {
-  "build_order": ["niva", "del", "yar", "plac", "kuz", "scout"],
+  "build_order": ["niva", "del", "yar", "sloboda", "kuz", "plac", "znahar", "scout"],
   "buildings": [
     {"id": "niva", "name": "Нива", "cost": {"wood": 3}, "x": 18, "y": 74,
      "desc": "Кормит лагерь. Без кубика даёт 2 зерна сама.",
@@ -12,23 +12,36 @@
        {"id": "p", "n": "Рубить лес", "sym": "L", "base": 4, "kind": "wood"},
        {"id": "t", "n": "Учить выживанию", "sym": "L", "base": 4, "kind": "tr", "stat": "end"},
        {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
-    {"id": "kuz", "name": "Кузница", "need": "yar", "cost": {"wood": 5, "iron": 1}, "x": 38, "y": 56,
+    {"id": "kuz", "name": "Кузница", "need": "sloboda", "cost": {"wood": 5, "iron": 1}, "x": 38, "y": 56,
      "desc": "Куёт снаряжение по заказу.",
      "acts": [
-       {"id": "p", "n": "Ковать заказ", "sym": "C", "base": 4, "kind": "work"},
+       {"id": "p", "n": "Ковать заказ", "sym": "C", "base": 4, "kind": "craft"},
        {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
     {"id": "yar", "name": "Ярмарка", "need": "del", "cost": {"wood": 4}, "x": 66, "y": 70, "bonus": "inf",
      "desc": "Торг с проезжими купцами. Здесь же учат торговаться и договариваться.",
      "acts": [
-       {"id": "p", "n": "Торговать", "sym": "T", "base": 4, "kind": "silver"},
+       {"id": "p", "n": "Торговать", "sym": "T", "base": 3, "kind": "silver"},
        {"id": "t", "n": "Учить торговцев", "sym": "T", "base": 4, "kind": "tr", "stat": "inf"},
        {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
-    {"id": "plac", "name": "Плац", "need": "del", "cost": {"wood": 4}, "x": 58, "y": 34, "bonus": "war",
+    {"id": "plac", "name": "Плац", "need": "kuz", "cost": {"wood": 4}, "x": 58, "y": 34, "bonus": "war",
      "desc": "Здесь муштруют бойцов.",
      "acts": [
        {"id": "t", "n": "Муштра", "sym": "W", "base": 4, "kind": "tr", "stat": "war"},
        {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
-    {"id": "scout", "name": "Дозорная вышка", "need": "plac", "cost": {"wood": 6}, "x": 46, "y": 21, "bonus": "cun",
+    {"id": "sloboda", "name": "Слобода", "need": "yar", "cost": {"wood": 4, "silver": 2}, "x": 54, "y": 60,
+     "desc": "Хаты ремесленников. Здесь выделывают кожи и шьют одёжу для соратников.",
+     "acts": [
+       {"id": "p", "n": "Выделывать кожи", "sym": "C", "base": 2, "kind": "res", "res": "leather"},
+       {"id": "c", "n": "Шить заказ", "sym": "C", "base": 4, "kind": "craft"},
+       {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
+    {"id": "znahar", "name": "Знахарня", "need": "plac", "cost": {"wood": 3, "silver": 3}, "x": 82, "y": 46, "bonus": "kno",
+     "desc": "Хата Ярины на краю поля. Травы, снадобья, обереги и учёба грамоте.",
+     "acts": [
+       {"id": "p", "n": "Собирать травы", "sym": "K", "base": 2, "kind": "res", "res": "herbs"},
+       {"id": "c", "n": "Варить и шептать", "sym": "M", "base": 4, "kind": "craft"},
+       {"id": "t", "n": "Учить грамоте", "sym": "K", "base": 4, "kind": "tr", "stat": "kno"},
+       {"id": "up", "n": "Улучшить постройку", "sym": "L", "base": 4, "kind": "up"}]},
+    {"id": "scout", "name": "Дозорная вышка", "need": "znahar", "cost": {"wood": 6}, "x": 46, "y": 21, "bonus": "cun",
      "desc": "Дозорные высматривают, что ждёт на локациях, и учат пластунов ходить незаметно.",
      "acts": [
        {"id": "p", "n": "Дозор", "sym": "K", "base": 4, "kind": "scout"},

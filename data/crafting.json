@@ -1,0 +1,50 @@
+{
+  "_comment": "Ресурсы, снаряжение и рецепты. Как в Асенте: сырьё добывают постройки и вылазки, из сырья в постройках делают полуфабрикаты, из них снаряжение. Рецепт: b — где делают, cost — что тратится при заказе, w — сколько очков работы нужно (их дают кубики), out — ресурсы на выходе или item — предмет снаряжения.",
+  "resources": [
+    {"id": "grain", "n": "Зерно", "gen": "зерна", "main": true},
+    {"id": "wood", "n": "Дерево", "gen": "дерева", "main": true},
+    {"id": "iron", "n": "Железо", "gen": "железа", "main": true},
+    {"id": "silver", "n": "Серебро", "gen": "серебра", "main": true},
+    {"id": "leather", "n": "Кожа", "gen": "кожи"},
+    {"id": "herbs", "n": "Травы", "gen": "трав"},
+    {"id": "steel", "n": "Сталь", "gen": "стали"},
+    {"id": "potion", "n": "Снадобье", "gen": "снадобий", "hint": "лечит раненого соратника, кнопка в Курене"},
+    {"id": "horilka", "n": "Горилка", "gen": "горилки", "hint": "заканчивает любое дело сразу, кнопка на занятой ячейке"}
+  ],
+  "slots": {"weapon": "Оружие", "armor": "Одёжа", "charm": "Оберег"},
+  "items": {
+    "saber": {"n": "Сабля", "slot": "weapon", "st": {"war": 2}},
+    "bulat": {"n": "Булатная сабля", "slot": "weapon", "st": {"war": 4}},
+    "pishal": {"n": "Пищаль", "slot": "weapon", "st": {"war": 2, "cun": 2}},
+    "coat": {"n": "Кожух", "slot": "armor", "st": {"end": 2}},
+    "cloak": {"n": "Тёмный плащ", "slot": "armor", "st": {"cun": 2}},
+    "zhupan": {"n": "Нарядный жупан", "slot": "armor", "st": {"inf": 3}},
+    "kolchuga": {"n": "Кольчуга", "slot": "armor", "st": {"end": 3, "war": 1}},
+    "amulet": {"n": "Оберег", "slot": "charm", "st": {"kno": 2}},
+    "ladanka": {"n": "Ладанка", "slot": "charm", "st": {"inf": 1, "end": 1}},
+    "wolf": {"n": "Волчий зуб", "slot": "charm", "st": {"war": 1, "cun": 1}}
+  },
+  "recipes": [
+    {"id": "steel", "n": "Сталь", "b": "kuz", "cost": {"iron": 2, "wood": 1}, "w": 6, "out": {"steel": 1}},
+    {"id": "saber", "n": "Сабля", "b": "kuz", "cost": {"steel": 1, "wood": 1}, "w": 8, "item": "saber"},
+    {"id": "pishal", "n": "Пищаль", "b": "kuz", "cost": {"steel": 2, "wood": 2, "silver": 3}, "w": 12, "item": "pishal"},
+    {"id": "kolchuga", "n": "Кольчуга", "b": "kuz", "cost": {"steel": 3, "leather": 1}, "w": 14, "item": "kolchuga"},
+    {"id": "bulat", "n": "Булатная сабля", "b": "kuz", "cost": {"steel": 3, "silver": 4}, "w": 16, "item": "bulat"},
+    {"id": "coat", "n": "Кожух", "b": "sloboda", "cost": {"leather": 2}, "w": 6, "item": "coat"},
+    {"id": "cloak", "n": "Тёмный плащ", "b": "sloboda", "cost": {"leather": 1, "herbs": 1}, "w": 6, "item": "cloak"},
+    {"id": "zhupan", "n": "Нарядный жупан", "b": "sloboda", "cost": {"leather": 1, "silver": 4}, "w": 8, "item": "zhupan"},
+    {"id": "potion", "n": "Снадобье", "b": "znahar", "cost": {"herbs": 2}, "w": 4, "out": {"potion": 1}},
+    {"id": "horilka", "n": "Горилка на травах", "b": "znahar", "cost": {"grain": 4, "herbs": 1}, "w": 6, "out": {"horilka": 1}},
+    {"id": "amulet", "n": "Оберег", "b": "znahar", "cost": {"herbs": 2, "iron": 1}, "w": 6, "item": "amulet"},
+    {"id": "ladanka", "n": "Ладанка", "b": "znahar", "cost": {"herbs": 1, "silver": 3}, "w": 6, "item": "ladanka"},
+    {"id": "wolf", "n": "Волчий зуб", "b": "znahar", "cost": {"leather": 1, "herbs": 2}, "w": 8, "item": "wolf"}
+  ],
+  "trade": [
+    {"give": {"silver": 3}, "get": {"iron": 1}},
+    {"give": {"silver": 2}, "get": {"leather": 1}},
+    {"give": {"silver": 2}, "get": {"herbs": 1}},
+    {"give": {"silver": 6}, "get": {"horilka": 1}},
+    {"give": {"grain": 2}, "get": {"silver": 1}},
+    {"give": {"leather": 1}, "get": {"silver": 1}}
+  ]
+}
