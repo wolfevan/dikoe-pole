@@ -8,7 +8,7 @@ var passed := 0
 
 func _init() -> void:
 	for t in ["test_start", "test_preview", "test_build_niva", "test_chance", "test_upkeep_and_hunger",
-			"test_expedition_runs", "test_full_game_no_crash"]:
+			"test_expedition_runs", "test_full_game_no_crash", "test_prologue"]:
 		call(t)
 	print("Тесты: %d прошло, %d упало" % [passed, failures])
 	quit(1 if failures > 0 else 0)
@@ -23,7 +23,9 @@ func check(cond: bool, what: String) -> void:
 
 
 func new_game() -> GameState:
-	return GameState.new(GameData.load_default(), 42)
+	var g := GameState.new(GameData.load_default(), 42)
+	g.reset(false)
+	return g
 
 
 func test_start() -> void:
@@ -113,3 +115,40 @@ func test_full_game_no_crash() -> void:
 		g.advance(0.5)
 	check(g.over, "партия доходит до конца")
 	check(g.day == float(g.end_day()), "день равен последнему")
+
+
+func test_prologue() -> void:
+	var g := GameState.new(GameData.load_default(), 7)
+	check(g.camp().is_empty(), "в прологе отряда ещё нет")
+	check(not g.shown(g.data.building("niva")), "в части 1 участков не видно")
+	g.create_ataman("Богдан", "p1")
+	check(g.active_step()["id"] == "s_oath", "первая сценка: клятва")
+	g.play_scene("s_oath", 0)
+	check(g.comp("ost")["joined"], "Остап присоединился")
+	check(g.align["starina"] == 1, "ответ дал очко Старины")
+	var m := g.data.mission("konokrady")
+	check(g.mission_available(m), "учебное задание доступно")
+	g.toggle_squad("ost", 1)
+	g.launch("konokrady")
+	var tries := 0
+	while not g.ms["konokrady"]["done"] and tries < 20:
+		tries += 1
+		if g.expedition_for("konokrady").is_empty():
+			g.toggle_squad("ost", 1)
+			g.launch("konokrady")
+		g.advance(1.1)
+	check(g.ms["konokrady"]["done"], "учебное задание выполнено")
+	g.play_scene("s_gramota", 2)
+	check(g.current_chapter()["id"] == "p2", "началась часть 2")
+	check(g.shown(g.data.building("niva")), "в части 2 Нива видна")
+	g.play_scene("s_pisar", 0)
+	g.lay_plot("niva")
+	g.lvl["niva"] = 1
+	g.set_camp_name("Вовчий Яр")
+	g.play_scene("s_otryad", 0)
+	check(g.camp().size() == 4, "отряд в сборе: четверо")
+	check(g.current_chapter()["id"] == "p3", "началась часть 3")
+	check(g.pending_background, "ждём выбора происхождения")
+	g.choose_background("chumak")
+	check(not g.faces["ataman"].has("B") and g.faces["ataman"].count("T") == 2, "грань Пусто стала Торговлей")
+	check(g.mission_available(g.data.mission("hutor")), "хутор доступен в части 3")

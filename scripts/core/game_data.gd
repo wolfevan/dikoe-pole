@@ -14,6 +14,7 @@ var recruits: Array = []
 var hire: Dictionary = {}
 var items: Dictionary = {}
 var balance: Dictionary = {}
+var story: Dictionary = {}
 
 const RES_NAMES := {"grain": "зерна", "wood": "дерева", "iron": "железа", "silver": "серебра"}
 const RESOURCES := ["grain", "wood", "iron", "silver"]
@@ -39,6 +40,7 @@ func load_from(dir: String) -> GameData:
 	hire = c["hire"]
 	items = c["items"]
 	balance = _read(dir + "/balance.json")
+	story = _read(dir + "/story.json")
 	return self
 
 

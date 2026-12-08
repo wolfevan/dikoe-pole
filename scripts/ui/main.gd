@@ -29,6 +29,17 @@ var council: HBoxContainer
 var tray: HBoxContainer
 var detail: VBoxContainer
 var detail_scroll: ScrollContainer
+var who_label: Label
+var map_layer: Control       ## над картой: глава слева и подсказка советника
+var overlay: Control         ## окна поверх всего: создание атамана, вступление, сценки
+
+# Состояние окон пролога (только интерфейс).
+var intro_idx := -1          ## номер слайда вступления, -1 = не показываем
+var scene_step := ""         ## id шага-сценки, которая открыта
+var naming := false          ## окно «назвать урочище»
+var pick_portrait := ""
+var pick_name := ""
+var hint_holder: VBoxContainer  ## подсказка советника между картой и советом
 
 
 func _ready() -> void:
@@ -40,7 +51,8 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	g.tick(delta)
+	if not _modal_open():
+		g.tick(delta)
 	if dirty:
 		dirty = false
 		_render()
@@ -51,7 +63,7 @@ func _process(delta: float) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_SPACE:
+	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_SPACE and not _modal_open():
 		g.set_speed(0 if g.speed else 1)
 		get_viewport().set_input_as_handled()
 
@@ -77,6 +89,9 @@ func _build_layout() -> void:
 	title.add_theme_font_size_override("font_size", 22)
 	title.add_theme_color_override("font_color", C_FIRE)
 	top.add_child(title)
+	who_label = _lbl("", false)
+	who_label.add_theme_color_override("font_color", C_DIM)
+	top.add_child(who_label)
 	day_label = _lbl("", false)
 	top.add_child(day_label)
 	top_res = HBoxContainer.new()
@@ -126,6 +141,13 @@ func _build_layout() -> void:
 	map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map.clip_contents = true
 	left.add_child(map)
+	map_layer = Control.new()
+	map_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
+	map_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	map.add_child(map_layer)
+
+	hint_holder = VBoxContainer.new()
+	left.add_child(hint_holder)
 
 	council = HBoxContainer.new()
 	council.add_theme_constant_override("separation", 8)
@@ -148,6 +170,11 @@ func _build_layout() -> void:
 	detail.add_theme_constant_override("separation", 8)
 	detail_scroll.add_child(detail)
 
+	overlay = Control.new()
+	overlay.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(overlay)
+
 
 # ================= перерисовка =================
 
@@ -159,6 +186,8 @@ func _render() -> void:
 	_render_council()
 	_render_tray()
 	_render_detail()
+	_render_story_layer()
+	_render_overlay()
 	_refresh_live()
 
 
@@ -211,7 +240,10 @@ func _on_report(t: String) -> void:
 
 
 func _render_map() -> void:
-	_clear(map)
+	for c in map.get_children():
+		if c != map_layer:
+			map.remove_child(c)
+			c.queue_free()
 	var sky := ColorRect.new()
 	sky.color = Color("1a2428")
 	sky.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -252,6 +284,7 @@ func _render_map() -> void:
 		var lbl: String = {"new": "решить судьбу" if g.mill["p"] >= g.data.num("mill_points") else "исследование %d/%d" % [g.mill["p"], g.data.num("mill_points")],
 			"use": "мелет сама", "holy": "освящена", "burn": "пепелище"}[g.mill["st"]]
 		_plaque(88, 68, "Мельница", lbl, "mill", g.mill["st"] == "new" and g.mill["p"] >= g.data.num("mill_points"), Callable())
+	map.move_child(map_layer, map.get_child_count() - 1)
 
 
 func _kuren_alert() -> bool:
@@ -287,7 +320,9 @@ func _render_plaque(b: Dictionary) -> void:
 		var j: Dictionary = js[0]
 		tfn = func(): return _bar(j["t0"], j["t1"])
 	var ptitle: String = b["name"] + (" II" if g.lvl[id] > 1 else "")
-	_plaque(b["x"], b["y"], ptitle, sub, id, alert or can, tfn)
+	var stp := g.active_step()
+	var guided: bool = not stp.is_empty() and stp["type"] == "build" and stp["building"] == id
+	_plaque(b["x"], b["y"], ptitle, sub, id, alert or can or guided, tfn)
 
 
 ## Табличка на карте. tfn, если задан, даёт строку таймера, которая обновляется сама.
@@ -430,7 +465,12 @@ func _detail_summary() -> void:
 	var brod := g.data.mission("brod")
 	_h("День %d из %d" % [int(g.day), g.end_day()])
 	_p("Цель: отбить Брод%s." % (" (туман рассеется на %d-й день)" % g.mission_from(brod) if g.day < g.mission_from(brod) else ""))
-	var goal := g.next_goal()
+	var stp := g.active_step()
+	if not stp.is_empty():
+		var ch := g.current_chapter()
+		_h3("%s. %s" % [ch["title"], ch["sub"]], C_FIRE)
+		_p("Сейчас: " + stp["n"] + ". Список заданий слева на карте.")
+	var goal := {} if g.story_on else g.next_goal()
 	if not goal.is_empty():
 		var st: String
 		if not g.jobs_of(goal["id"]).is_empty():
@@ -840,6 +880,11 @@ func _set_prep(stat: String) -> void:
 func _new_game() -> void:
 	open = ""
 	_reports = []
+	intro_idx = -1
+	scene_step = ""
+	naming = false
+	pick_portrait = ""
+	pick_name = ""
 	g.reset()
 
 
@@ -937,3 +982,332 @@ func _make_theme() -> Theme:
 	t.set_stylebox("disabled", "Button", _box(Color("15181b"), 6, Color("2a2e31")))
 	t.set_stylebox("focus", "Button", StyleBoxEmpty.new())
 	return t
+
+
+# ================= пролог: глава, подсказка, окна =================
+
+func _modal_open() -> bool:
+	return not g.created or intro_idx >= 0 or scene_step != "" or naming or g.pending_background
+
+
+func _render_story_layer() -> void:
+	_clear(map_layer)
+	_clear(hint_holder)
+	var ali: String = g.data.story.get("alignment", {}).get("vera", "Вера")
+	var als: String = g.data.story.get("alignment", {}).get("starina", "Старина")
+	var who := g.ataman_name
+	if g.camp_name != "":
+		who += " · " + g.camp_name
+	who_label.text = "%s   %s %d · %s %d" % [who, ali, g.align["vera"], als, g.align["starina"]]
+	var ch := g.current_chapter()
+	if ch.is_empty():
+		return
+	# Книга главы слева вверху.
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.08, 0.93), 8, Color("5b4c36")))
+	panel.position = Vector2(10, 10)
+	panel.custom_minimum_size = Vector2(300, 0)
+	map_layer.add_child(panel)
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var pr := g.chapter_progress()
+	var t := _lbl("%s · %d/%d" % [ch["title"], pr.x, pr.y], false)
+	t.add_theme_color_override("font_color", C_GOLD)
+	box.add_child(t)
+	var sub := _lbl(ch["sub"], false)
+	sub.add_theme_color_override("font_color", C_DIM)
+	box.add_child(sub)
+	var act := g.active_step()
+	for st in ch["steps"]:
+		var done := g.step_done(st)
+		var row := HBoxContainer.new()
+		var is_act: bool = st["id"] == act.get("id", "")
+		var l := _lbl(("✓ " if done else ("➜ " if is_act else "· ")) + st["n"], false)
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		l.add_theme_color_override("font_color", C_DIM if done else (C_FIRE if is_act else C_TEXT))
+		row.add_child(l)
+		if not done:
+			var b := _step_button(st)
+			if b != null:
+				row.add_child(b)
+		box.add_child(row)
+	# Подсказка советника внизу карты.
+	if act.has("hint"):
+		var hint: Dictionary = act["hint"]
+		var hp := PanelContainer.new()
+		hp.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.08, 0.95), 8, C_FIRE))
+		hint_holder.add_child(hp)
+		var hb := HBoxContainer.new()
+		hb.add_theme_constant_override("separation", 10)
+		hp.add_child(hb)
+		hb.add_child(_portrait(str(hint["who"]).substr(0, 1), Color("5b4c36"), 44))
+		var hl := _lbl("%s: «%s»" % [hint["who"], hint["t"]])
+		hb.add_child(hl)
+		var b2 := _step_button(act)
+		if b2 != null:
+			hb.add_child(b2)
+
+
+func _step_button(st: Dictionary) -> Button:
+	match st["type"]:
+		"scene":
+			var sid: String = st["id"]
+			return _btn("Начать", func(): _open_scene(sid))
+		"mission":
+			var mid: String = st["mission"]
+			if g.data.mission(mid).get("story", false) or g.mission_available(g.data.mission(mid)) or not g.expedition_for(mid).is_empty():
+				return _btn("Открыть", func(): _open("q:" + mid))
+		"build":
+			var bid: String = st["building"]
+			if g.shown(g.data.building(bid)):
+				return _btn("Участок", func(): _open(bid))
+		"name_camp":
+			return _btn("Назвать", func(): _open_naming())
+	return null
+
+
+func _open_scene(sid: String) -> void:
+	scene_step = sid
+	dirty = true
+
+
+func _open_naming() -> void:
+	naming = true
+	dirty = true
+
+
+func _render_overlay() -> void:
+	_clear(overlay)
+	if not _modal_open():
+		overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		return
+	overlay.mouse_filter = Control.MOUSE_FILTER_STOP
+	var dim := ColorRect.new()
+	dim.color = Color(0, 0, 0, 0.82)
+	dim.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(dim)
+	var center := CenterContainer.new()
+	center.set_anchors_preset(Control.PRESET_FULL_RECT)
+	overlay.add_child(center)
+	var panel := PanelContainer.new()
+	panel.custom_minimum_size = Vector2(720, 0)
+	panel.add_theme_stylebox_override("panel", _box(Color("171d22"), 10, Color("5b4c36")))
+	center.add_child(panel)
+	var box := VBoxContainer.new()
+	box.add_theme_constant_override("separation", 12)
+	panel.add_child(box)
+	if not g.created:
+		_modal_create(box)
+	elif intro_idx >= 0:
+		_modal_intro(box)
+	elif g.pending_background:
+		_modal_background(box)
+	elif naming:
+		_modal_naming(box)
+	elif scene_step != "":
+		_modal_scene(box)
+
+
+func _mh(box: VBoxContainer, t: String) -> void:
+	var l := _lbl(t)
+	l.add_theme_font_size_override("font_size", 24)
+	l.add_theme_color_override("font_color", C_GOLD)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(l)
+
+
+func _modal_create(box: VBoxContainer) -> void:
+	_mh(box, "Кто поведёт отряд?")
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 12)
+	box.add_child(row)
+	var ports: Array = g.data.story.get("portraits", [])
+	if pick_portrait == "" and not ports.is_empty():
+		pick_portrait = ports[0]["id"]
+	var chosen := {}
+	for pt in ports:
+		var pid: String = pt["id"]
+		if pid == pick_portrait:
+			chosen = pt
+		var b := Button.new()
+		b.custom_minimum_size = Vector2(96, 96)
+		b.text = pt["letter"]
+		b.add_theme_font_size_override("font_size", 40)
+		var col := Color(pt["color"])
+		b.add_theme_stylebox_override("normal", _box(col.darkened(0.4), 48, C_GOLD if pid == pick_portrait else col))
+		b.add_theme_stylebox_override("hover", _box(col.darkened(0.2), 48, C_GOLD))
+		b.pressed.connect(func(): _pick_portrait(pid))
+		row.add_child(b)
+	if not chosen.is_empty():
+		var d := _lbl(chosen["title"])
+		d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		d.add_theme_color_override("font_color", C_DIM)
+		box.add_child(d)
+	var name_edit := LineEdit.new()
+	name_edit.placeholder_text = "Имя атамана, например: Богдан Сирко"
+	name_edit.max_length = 32
+	name_edit.custom_minimum_size = Vector2(400, 0)
+	name_edit.text = pick_name
+	name_edit.text_changed.connect(_set_pick_name)
+	box.add_child(name_edit)
+	var go := _btn("Выйти в поле", func(): _create(name_edit.text))
+	box.add_child(go)
+	var skip := _btn("Пропустить пролог (сразу к главе 1)", func(): _skip_prologue())
+	skip.add_theme_color_override("font_color", C_DIM)
+	box.add_child(skip)
+
+
+func _set_pick_name(t: String) -> void:
+	pick_name = t
+
+
+func _pick_portrait(pid: String) -> void:
+	pick_portrait = pid
+	dirty = true
+
+
+func _create(n: String) -> void:
+	g.create_ataman(n, pick_portrait)
+	intro_idx = 0
+	dirty = true
+
+
+func _skip_prologue() -> void:
+	g.reset(false)
+	intro_idx = -1
+	dirty = true
+
+
+func _modal_intro(box: VBoxContainer) -> void:
+	var lines: Array = g.data.story.get("intro", [])
+	if intro_idx >= lines.size():
+		intro_idx = -1
+		dirty = true
+		return
+	_mh(box, "Дикое поле")
+	var l := _lbl(lines[intro_idx])
+	l.add_theme_font_size_override("font_size", 19)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.custom_minimum_size = Vector2(640, 0)
+	box.add_child(l)
+	var last := intro_idx == lines.size() - 1
+	box.add_child(_btn("Войти в Дикое поле" if last else "Дальше", func(): _intro_next()))
+
+
+func _intro_next() -> void:
+	var lines: Array = g.data.story.get("intro", [])
+	intro_idx += 1
+	if intro_idx >= lines.size():
+		intro_idx = -1
+		var st := g.active_step()
+		if not st.is_empty() and st["type"] == "scene":
+			scene_step = st["id"]
+	dirty = true
+
+
+func _modal_scene(box: VBoxContainer) -> void:
+	var st := {}
+	for x in g.current_chapter().get("steps", []):
+		if x["id"] == scene_step:
+			st = x
+	if st.is_empty() or g.step_done(st):
+		scene_step = ""
+		dirty = true
+		return
+	var sc := g.scene_def(st["scene"])
+	_mh(box, sc["title"])
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 14)
+	box.add_child(row)
+	var pv := VBoxContainer.new()
+	pv.add_child(_portrait(sc.get("letter", "?"), Color("5b4c36"), 96))
+	var wl := _lbl("%s\n%s" % [sc.get("who", ""), sc.get("who_role", "")], false)
+	wl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	wl.add_theme_color_override("font_color", C_GOLD)
+	pv.add_child(wl)
+	row.add_child(pv)
+	var txt := _lbl(sc["txt"])
+	txt.custom_minimum_size = Vector2(560, 0)
+	txt.add_theme_font_size_override("font_size", 17)
+	row.add_child(txt)
+	var choices: Array = sc["choices"]
+	for i in choices.size():
+		var ch: Dictionary = choices[i]
+		var b := _btn(ch["t"] + _fx_text(ch["fx"]), func(): _choose(i))
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		box.add_child(b)
+	if g.align["vera"] == 0 and g.align["starina"] == 0:
+		var h := _lbl(g.data.story.get("alignment", {}).get("hint", ""))
+		h.add_theme_color_override("font_color", C_DIM)
+		box.add_child(h)
+
+
+func _fx_text(fx: Dictionary) -> String:
+	var parts: PackedStringArray = []
+	if fx.has("vera"):
+		parts.append("+%d %s" % [int(fx["vera"]), g.data.story["alignment"]["vera"]])
+	if fx.has("starina"):
+		parts.append("+%d %s" % [int(fx["starina"]), g.data.story["alignment"]["starina"]])
+	for k in GameData.RESOURCES:
+		if fx.has(k):
+			parts.append("+%d %s" % [int(fx[k]), GameData.RES_NAMES[k]])
+	return "" if parts.is_empty() else "    [" + ", ".join(parts) + "]"
+
+
+func _choose(i: int) -> void:
+	g.play_scene(scene_step, i)
+	scene_step = ""
+	dirty = true
+
+
+func _modal_naming(box: VBoxContainer) -> void:
+	_mh(box, "Как назовём урочище?")
+	var d := _lbl("Под этим именем лагерь впишут в реестр Сечи.")
+	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	box.add_child(d)
+	var e := LineEdit.new()
+	e.placeholder_text = "Например: Вовчий Яр"
+	e.max_length = 32
+	box.add_child(e)
+	box.add_child(_btn("Записать", func(): _name_camp(e.text)))
+	box.add_child(_btn("Позже", func(): _close_naming()))
+
+
+func _name_camp(n: String) -> void:
+	if n.strip_edges() == "":
+		return
+	g.set_camp_name(n)
+	naming = false
+	dirty = true
+
+
+func _close_naming() -> void:
+	naming = false
+	dirty = true
+
+
+func _modal_background(box: VBoxContainer) -> void:
+	_mh(box, "Кем ты был до поля?")
+	var d := _lbl(g.data.story.get("background_hint", ""))
+	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	d.add_theme_color_override("font_color", C_DIM)
+	box.add_child(d)
+	for bg in g.data.story.get("backgrounds", []):
+		var bid: String = bg["id"]
+		var b := _btn("%s: %s  [грань «%s»]" % [bg["n"], bg["txt"], g.data.symbols[bg["face"]]], func(): g.choose_background(bid))
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		box.add_child(b)
+
+
+func _portrait(letter: String, col: Color, size: int) -> Control:
+	var p := PanelContainer.new()
+	p.custom_minimum_size = Vector2(size, size)
+	p.add_theme_stylebox_override("panel", _box(col.darkened(0.3), int(size / 2.0), C_GOLD))
+	var l := _lbl(letter, false)
+	l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	l.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	l.add_theme_font_size_override("font_size", int(size * 0.45))
+	l.add_theme_color_override("font_color", C_GOLD)
+	p.add_child(l)
+	return p

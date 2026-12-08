@@ -45,6 +45,18 @@ var unl := {}
 var comps: Array = []
 var formula := "A"
 
+# ----- пролог и главы -----
+var story_on := true
+var chapter := 0
+var steps_done := {}
+var ataman_name := ""
+var portrait := ""
+var camp_name := ""
+var align := {"vera": 0, "starina": 0}
+var background := ""
+var pending_background := false
+var created := false   ## атаман создан, вступление просмотрено
+
 
 func _init(game_data: GameData = null, seed_value: int = -1) -> void:
 	data = game_data if game_data != null else GameData.load_default()
@@ -57,7 +69,7 @@ func _init(game_data: GameData = null, seed_value: int = -1) -> void:
 
 # ---------- настройка партии ----------
 
-func reset() -> void:
+func reset(with_prologue: bool = true) -> void:
 	day = 0.0
 	speed = 0
 	next_week = float(week_len())
@@ -111,8 +123,23 @@ func reset() -> void:
 		comps.append({"id": c["id"], "n": c["n"], "role": c["role"], "st": st, "tr": {},
 			"item": "", "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
 			"joined": bool(c["joined"]), "dead": false})
+	story_on = true
+	steps_done = {}
+	camp_name = ""
+	align = {"vera": 0, "starina": 0}
+	background = ""
+	pending_background = false
+	created = false
+	if with_prologue:
+		chapter = 0
+		for c in comps:
+			c["joined"] = false
+	else:
+		chapter = chapter_index("c1")
+		created = true
+		camp_name = "Урочище у брода"
 	add_log("День 0. Отряд разбил лагерь в Диком поле.")
-	changed.emit()
+	_emit()
 
 
 # ---------- справочные функции ----------
@@ -134,6 +161,8 @@ func mission_from(m: Dictionary) -> int:
 
 
 func mission_dur(m: Dictionary) -> int:
+	if m.has("days"):
+		return int(m["days"])
 	return int(m["dur"]) * week_len()
 
 
@@ -169,6 +198,8 @@ func built(id: String) -> bool:
 
 
 func shown(b: Dictionary) -> bool:
+	if not b.has("adv") and story_on and current_chapter().get("plots_hidden", false):
+		return false
 	return not b.has("need") or built(b["need"])
 
 
@@ -356,9 +387,166 @@ func expedition_for(mid: String) -> Dictionary:
 
 
 func mission_available(m: Dictionary) -> bool:
+	if m.get("story", false):
+		return story_mission_open(m["id"]) and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
 	return built("niva") and day >= mission_from(m) \
 		and (not m.has("inb") or built(m["inb"])) \
 		and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
+
+
+# ---------- пролог и главы ----------
+
+func chapter_index(id: String) -> int:
+	var chs: Array = data.story.get("chapters", [])
+	for i in chs.size():
+		if chs[i]["id"] == id:
+			return i
+	return chs.size()
+
+
+func current_chapter() -> Dictionary:
+	var chs: Array = data.story.get("chapters", [])
+	if not story_on or chapter >= chs.size():
+		return {}
+	return chs[chapter]
+
+
+func step_done(st: Dictionary) -> bool:
+	match st["type"]:
+		"scene":
+			return steps_done.get(st["id"], false)
+		"mission":
+			return ms.has(st["mission"]) and ms[st["mission"]]["done"]
+		"build":
+			return built(st["building"])
+		"name_camp":
+			return camp_name != ""
+	return false
+
+
+func chapter_progress() -> Vector2i:
+	var ch := current_chapter()
+	if ch.is_empty():
+		return Vector2i.ZERO
+	var n := 0
+	for st in ch["steps"]:
+		if step_done(st):
+			n += 1
+	return Vector2i(n, ch["steps"].size())
+
+
+## Первый невыполненный шаг текущей главы (на него указывает подсказка советника).
+func active_step() -> Dictionary:
+	var ch := current_chapter()
+	if ch.is_empty():
+		return {}
+	for st in ch["steps"]:
+		if not step_done(st):
+			return st
+	return {}
+
+
+func story_mission_open(mid: String) -> bool:
+	var ch := current_chapter()
+	if ch.is_empty():
+		return false
+	for st in ch["steps"]:
+		if st["type"] == "mission" and st["mission"] == mid:
+			return true
+	return false
+
+
+func scene_def(sid: String) -> Dictionary:
+	return data.story.get("scenes", {}).get(sid, {})
+
+
+func create_ataman(n: String, portrait_id: String) -> void:
+	ataman_name = n.strip_edges() if n.strip_edges() != "" else "Безымянный"
+	portrait = portrait_id
+	created = true
+	add_log("Атаман %s выходит в Дикое поле." % ataman_name)
+	_emit()
+
+
+func play_scene(step_id: String, choice: int) -> void:
+	var st := {}
+	for x in current_chapter().get("steps", []):
+		if x["id"] == step_id:
+			st = x
+	if st.is_empty() or st["type"] != "scene" or step_done(st):
+		return
+	var sc := scene_def(st["scene"])
+	var fx: Dictionary = sc["choices"][choice]["fx"]
+	_apply_fx(fx)
+	steps_done[step_id] = true
+	add_log("Сценка: «%s»." % sc["title"])
+	_emit()
+
+
+func _apply_fx(fx: Dictionary) -> void:
+	for k in ["vera", "starina"]:
+		if fx.has(k):
+			align[k] += int(fx[k])
+	for k in GameData.RESOURCES:
+		if fx.has(k):
+			r[k] += int(fx[k])
+	if fx.has("join"):
+		var ids: Array = fx["join"] if fx["join"] is Array else [fx["join"]]
+		for id in ids:
+			var c := comp(id)
+			if not c.is_empty() and not c["joined"]:
+				c["joined"] = true
+				report("%s, %s, присоединяется к отряду." % [c["n"], c["role"]])
+
+
+func set_camp_name(n: String) -> void:
+	n = n.strip_edges()
+	if n == "":
+		return
+	camp_name = n
+	add_log("Урочище названо: %s." % n)
+	_emit()
+
+
+func choose_background(bg_id: String) -> void:
+	if not pending_background:
+		return
+	for bg in data.story.get("backgrounds", []):
+		if bg["id"] == bg_id:
+			background = bg_id
+			var f: Array = faces["ataman"]
+			var i := f.find("B")
+			if i >= 0:
+				f[i] = bg["face"]
+			pending_background = false
+			report("Происхождение атамана: %s. Грань «Пусто» стала «%s»." % [bg["n"], data.symbols[bg["face"]]])
+	_emit()
+
+
+func _check_story() -> void:
+	var guard := 0
+	while guard < 10:
+		guard += 1
+		var ch := current_chapter()
+		if ch.is_empty():
+			return
+		var p := chapter_progress()
+		if p.x < p.y:
+			return
+		var rew: Dictionary = ch.get("reward", {})
+		_apply_fx(rew)
+		if rew.get("background", false):
+			pending_background = true
+		report("Завершено: %s «%s»." % [ch["title"], ch["sub"]])
+		chapter += 1
+		var nx := current_chapter()
+		if not nx.is_empty():
+			report("Начинается: %s «%s»." % [nx["title"], nx["sub"]])
+
+
+func _emit() -> void:
+	_check_story()
+	changed.emit()
 
 
 # ---------- журнал ----------
@@ -380,14 +568,14 @@ func select_die(i: int) -> void:
 	if over or die_busy(i):
 		return
 	sel = -1 if sel == i else i
-	changed.emit()
+	_emit()
 
 
 func set_speed(v: int) -> void:
 	if over:
 		return
 	speed = v
-	changed.emit()
+	_emit()
 
 
 func lay_plot(bid: String) -> bool:
@@ -397,7 +585,7 @@ func lay_plot(bid: String) -> bool:
 	pay(b["cost"])
 	laid[bid] = true
 	add_log("Заложена постройка: %s." % b["name"])
-	changed.emit()
+	_emit()
 	return true
 
 
@@ -405,7 +593,7 @@ func set_action(bid: String, act_id: String) -> void:
 	if filled(bid) > 0:
 		return
 	bact[bid] = act_id
-	changed.emit()
+	_emit()
 
 
 ## Нажатие на ячейку: поставить выбранный кубик или отменить дело.
@@ -427,7 +615,7 @@ func cell_click(key: String) -> void:
 		sel = -1
 	else:
 		return
-	changed.emit()
+	_emit()
 
 
 func carve_face(did: String, idx: int, sym: String) -> bool:
@@ -439,7 +627,7 @@ func carve_face(did: String, idx: int, sym: String) -> bool:
 	faces[did][idx] = sym
 	edits[did] = int(edits.get(did, 0)) + 1
 	add_log("Резьба: кубик %s, грань %s → %s." % [data.die_def(did)["name"], data.symbols[old], data.symbols[sym]])
-	changed.emit()
+	_emit()
 	return true
 
 
@@ -454,7 +642,7 @@ func reroll() -> void:
 	d["face"] = _roll_face(d["src"])
 	reroll_at = day + week_len()
 	add_log("Атаман перебросил кубик: %s." % data.symbols[d["face"]])
-	changed.emit()
+	_emit()
 
 
 func reveal(mid: String, stat: String) -> void:
@@ -462,7 +650,7 @@ func reveal(mid: String, stat: String) -> void:
 		return
 	ms[mid]["rev"][stat] = true
 	scout_pts -= data.num("scout_reveal_cost")
-	changed.emit()
+	_emit()
 
 
 func buy_iron() -> void:
@@ -470,7 +658,7 @@ func buy_iron() -> void:
 		return
 	r["silver"] -= 3
 	r["iron"] += 1
-	changed.emit()
+	_emit()
 
 
 func sell_grain() -> void:
@@ -478,7 +666,7 @@ func sell_grain() -> void:
 		return
 	r["grain"] -= 2
 	r["silver"] += 1
-	changed.emit()
+	_emit()
 
 
 func hire_veteran() -> void:
@@ -489,7 +677,7 @@ func hire_veteran() -> void:
 	r["silver"] -= price
 	c["joined"] = true
 	add_log("%s нанят." % c["n"])
-	changed.emit()
+	_emit()
 
 
 func order_item(item_id: String) -> void:
@@ -498,7 +686,7 @@ func order_item(item_id: String) -> void:
 		return
 	pay(it["cost"])
 	order = {"it": item_id, "p": 0}
-	changed.emit()
+	_emit()
 
 
 func mill_choice(v: String) -> void:
@@ -515,7 +703,7 @@ func mill_choice(v: String) -> void:
 		place.erase(k)
 		job.erase(k)
 	add_log({"use": "Мельницу оставили молоть.", "holy": "Мельницу освятили.", "burn": "Мельницу сожгли."}[v])
-	changed.emit()
+	_emit()
 
 
 func toggle_squad(id: String, slots: int) -> void:
@@ -523,7 +711,7 @@ func toggle_squad(id: String, slots: int) -> void:
 		squad.erase(id)
 	elif squad.size() < slots and is_free(comp(id)):
 		squad.append(id)
-	changed.emit()
+	_emit()
 
 
 func clear_squad() -> void:
@@ -544,7 +732,7 @@ func launch(mid: String) -> void:
 		names.append(comp(id)["n"])
 	add_log("Отряд (%s) выступил: «%s»." % [", ".join(names), m["name"]])
 	squad = []
-	changed.emit()
+	_emit()
 
 
 func raise_stat(cid: String, stat: String) -> void:
@@ -553,7 +741,7 @@ func raise_stat(cid: String, stat: String) -> void:
 		return
 	c["st"][stat] += 1
 	c["pts"] -= 1
-	changed.emit()
+	_emit()
 
 
 func equip(cid: String, item_id: String) -> void:
@@ -563,7 +751,7 @@ func equip(cid: String, item_id: String) -> void:
 	c["item"] = item_id
 	if item_id != "":
 		stash.erase(item_id)
-	changed.emit()
+	_emit()
 
 
 # ---------- течение времени ----------
@@ -612,7 +800,7 @@ func advance(dd: float) -> bool:
 		squad = squad.filter(func(id): return is_free(comp(id)))
 		if sel >= 0 and die_busy(sel):
 			sel = -1
-		changed.emit()
+		_emit()
 	return ch
 
 
