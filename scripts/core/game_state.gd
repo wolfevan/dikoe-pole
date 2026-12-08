@@ -24,6 +24,7 @@ var bact := {}
 var train_target := {}
 var up := {}
 var pool: Array = []
+var advisors: Array = []   ## id кубиков советников, которые уже в совете
 var sel := -1
 var place := {}
 var job := {}
@@ -90,8 +91,7 @@ func reset(with_prologue: bool = true) -> void:
 	train_target = {}
 	up = {}
 	pool = []
-	for d in data.dice:
-		pool.append({"src": d["id"], "face": _roll_face(d["id"])})
+	advisors = []
 	sel = -1
 	place = {}
 	job = {}
@@ -137,8 +137,13 @@ func reset(with_prologue: bool = true) -> void:
 	else:
 		chapter = chapter_index("c1")
 		created = true
-		camp_name = "Урочище у брода"
-	add_log("День 0. Отряд разбил лагерь в Диком поле.")
+		camp_name = str(data.story.get("default_camp_name", "Урочище у брода"))
+	# Совет: стартовые кубики плюс советники из уже пройденных глав (если пролог пропущен).
+	var earned := advisors_before(chapter)
+	for d in data.dice:
+		if d.get("start", false) or earned.has(d["id"]):
+			_add_advisor(d["id"])
+	add_log(str(data.story.get("start_log", "День 0. Отряд разбил лагерь в Диком поле.")))
 	_emit()
 
 
@@ -186,7 +191,7 @@ func effective(c: Dictionary) -> Dictionary:
 	var e: Dictionary = (c["st"] as Dictionary).duplicate()
 	if c["item"] != "":
 		var it: Dictionary = data.items[c["item"]]
-		e[it["s"]] += 2
+		e[it["s"]] += data.num("item_bonus")
 	for b in data.buildings:
 		if b.has("bonus") and lvl[b["id"]] >= 2:
 			e[b["bonus"]] += 1
@@ -284,6 +289,8 @@ func free_dice() -> int:
 
 
 func slot_on(b: Dictionary) -> bool:
+	if b.has("adv") and not advisors.has(b["adv"]):
+		return false
 	return b["id"] != "rite" or mill["st"] == "new"
 
 
@@ -478,6 +485,8 @@ func play_scene(step_id: String, choice: int) -> void:
 	var sc := scene_def(st["scene"])
 	var fx: Dictionary = sc["choices"][choice]["fx"]
 	_apply_fx(fx)
+	if st.has("advisor"):
+		join_advisor(st["advisor"])
 	steps_done[step_id] = true
 	add_log("Сценка: «%s»." % sc["title"])
 	_emit()
@@ -490,6 +499,8 @@ func _apply_fx(fx: Dictionary) -> void:
 	for k in GameData.RESOURCES:
 		if fx.has(k):
 			r[k] += int(fx[k])
+	if fx.has("advisor"):
+		join_advisor(str(fx["advisor"]))
 	if fx.has("join"):
 		var ids: Array = fx["join"] if fx["join"] is Array else [fx["join"]]
 		for id in ids:
@@ -497,6 +508,65 @@ func _apply_fx(fx: Dictionary) -> void:
 			if not c.is_empty() and not c["joined"]:
 				c["joined"] = true
 				report("%s, %s, присоединяется к отряду." % [c["n"], c["role"]])
+
+
+# ---------- совет ----------
+
+func has_advisor(did: String) -> bool:
+	return advisors.has(did)
+
+
+## Советники, которых дают главы до номера ch (для пропуска пролога).
+func advisors_before(ch: int) -> Array:
+	var out: Array = []
+	var chs: Array = data.story.get("chapters", [])
+	for i in mini(ch, chs.size()):
+		for st in chs[i]["steps"]:
+			if st.has("advisor"):
+				out.append(st["advisor"])
+		var rew: Dictionary = chs[i].get("reward", {})
+		if rew.has("advisor"):
+			out.append(rew["advisor"])
+	return out
+
+
+func _add_advisor(did: String) -> void:
+	if advisors.has(did) or data.die_def(did).is_empty():
+		return
+	advisors.append(did)
+	pool.append({"src": did, "face": _roll_face(did)})
+
+
+## Советник входит в совет и приносит свой кубик.
+func join_advisor(did: String) -> void:
+	if advisors.has(did) or data.die_def(did).is_empty():
+		return
+	_add_advisor(did)
+	report("%s входит в совет. Кубиков у тебя теперь: %d." % [data.die_def(did)["name"], pool.size()])
+
+
+# ---------- генераторы имён ----------
+
+## Случайное название урочища: «прилагательное + существительное» в одном роде.
+func roll_camp_name() -> String:
+	var cn: Dictionary = data.story.get("camp_names", {})
+	var adj: Array = cn.get("adj", [])
+	var noun: Array = cn.get("noun", [])
+	if adj.is_empty() or noun.is_empty():
+		return ""
+	var nn: Dictionary = noun[rng.randi_range(0, noun.size() - 1)]
+	var aa: Dictionary = adj[rng.randi_range(0, adj.size() - 1)]
+	return "%s %s" % [aa.get(nn["g"], aa["m"]), nn["t"]]
+
+
+## Случайное имя атамана: «имя прозвище».
+func roll_ataman_name() -> String:
+	var an: Dictionary = data.story.get("ataman_names", {})
+	var f: Array = an.get("first", [])
+	var l: Array = an.get("last", [])
+	if f.is_empty() or l.is_empty():
+		return ""
+	return "%s %s" % [f[rng.randi_range(0, f.size() - 1)], l[rng.randi_range(0, l.size() - 1)]]
 
 
 func set_camp_name(n: String) -> void:
@@ -653,18 +723,26 @@ func reveal(mid: String, stat: String) -> void:
 	_emit()
 
 
+func iron_price() -> int:
+	return int(data.bal("trade", "iron_price_silver"))
+
+
+func grain_per_silver() -> int:
+	return int(data.bal("trade", "grain_per_silver"))
+
+
 func buy_iron() -> void:
-	if r["silver"] < 3:
+	if r["silver"] < iron_price():
 		return
-	r["silver"] -= 3
+	r["silver"] -= iron_price()
 	r["iron"] += 1
 	_emit()
 
 
 func sell_grain() -> void:
-	if r["grain"] < 2:
+	if r["grain"] < grain_per_silver():
 		return
-	r["grain"] -= 2
+	r["grain"] -= grain_per_silver()
 	r["silver"] += 1
 	_emit()
 
@@ -697,12 +775,13 @@ func mill_choice(v: String) -> void:
 			return
 		r["silver"] -= data.num("mill_holy_silver")
 	if v == "burn":
-		r["wood"] += 4
+		r["wood"] += int(data.bal("mill", "burn_wood"))
 	mill["st"] = v
 	for k in keys_of("rite"):
 		place.erase(k)
 		job.erase(k)
-	add_log({"use": "Мельницу оставили молоть.", "holy": "Мельницу освятили.", "burn": "Мельницу сожгли."}[v])
+	var chose: Variant = mill_text("chose")
+	add_log(str(chose.get(v, "")) if chose is Dictionary else "")
 	_emit()
 
 
@@ -785,7 +864,7 @@ func advance(dd: float) -> bool:
 				_week()
 			"mill":
 				mill["st"] = "new"
-				report("На краю поля появилась мельница без мельника.")
+				report(str(mill_text("appear")))
 			"unlock":
 				var m: Dictionary = ev["m"]
 				unl[m["id"]] = true
@@ -906,7 +985,7 @@ func _finish_job(key: String) -> void:
 				var p0: int = mill["p"]
 				mill["p"] += v
 				if p0 < data.num("mill_points") and mill["p"] >= data.num("mill_points"):
-					report("Характерник разгадал мельницу. Реши её судьбу.")
+					report(str(mill_text("solved")))
 	var d: Dictionary = pool[j["di"]]
 	place.erase(key)
 	job.erase(key)
@@ -919,22 +998,22 @@ func _week() -> void:
 	if built("niva") and filled("niva") == 0:
 		g += data.num("idle_niva_grain")
 	if mill["st"] == "use":
-		g += 6
+		g += int(data.bal("mill", "use_grain"))
 	if mill["st"] == "holy":
-		g += 3
+		g += int(data.bal("mill", "holy_grain"))
 	r["grain"] += g
 	if mill["st"] == "use":
 		mill["weeks"] += 1
-		if mill["weeks"] % 3 == 0:
+		if mill["weeks"] % maxi(1, int(data.bal("mill", "longing_every"))) == 0:
 			var cs := camp().filter(func(c): return not c["away"])
 			if not cs.is_empty():
 				var c: Dictionary = cs[rng.randi_range(0, cs.size() - 1)]
-				if rng.randf() < 0.1:
+				if rng.randf() < data.bal("mill", "vanish_chance"):
 					c["dead"] = true
-					report("%s уходит ночью к жерновам и не возвращается." % c["n"])
+					report(str(mill_text("vanish")).format({"name": c["n"]}))
 				else:
 					c["st"]["end"] = maxi(0, c["st"]["end"] - 1)
-					report("%s тоскует у мельницы: Стойкость −1." % c["n"])
+					report(str(mill_text("longing")).format({"name": c["n"]}))
 	var eaters := camp().size()
 	r["grain"] -= eaters
 	add_log("Припасы: +%d зерна, съедено %d." % [g, eaters])
@@ -974,28 +1053,40 @@ func _finish_expedition(e: Dictionary) -> void:
 		if m["rew"].has("win"):
 			won = true
 		for id in e["ids"]:
-			comp(id)["xp"] += 2
+			comp(id)["xp"] += int(data.bal("xp", "success"))
 		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, m["rt"]])
-	elif roll <= p + 15:
+	elif roll <= p + int(data.bal("risk", "partial_band")):
 		_apply_reward(m["rew"], true)
 		for id in e["ids"]:
-			comp(id)["xp"] += 1
+			comp(id)["xp"] += int(data.bal("xp", "partial"))
 		report("Частичный успех: «%s» (бросок %d, шанс %d%%). Половина награды." % [m["name"], roll, p])
 	else:
 		var t: PackedStringArray = []
 		for id in e["ids"]:
 			var c := comp(id)
-			c["xp"] += 1
-			if rng.randf() < 0.1:
+			c["xp"] += int(data.bal("xp", "fail"))
+			if rng.randf() < data.bal("risk", "death"):
 				c["dead"] = true
 				t.append(c["n"] + ": гибель")
-			elif rng.randf() < 0.25:
+			elif rng.randf() < data.bal("risk", "injury"):
 				c["inj_until"] = day + data.num("injury_days")
 				t.append(c["n"] + ": ранение")
 		var tail: String = ", ".join(t) if t.size() > 0 else "Все вернулись целыми"
 		report("Провал: «%s» (бросок %d, шанс %d%%). %s." % [m["name"], roll, p, tail])
 	for id in e["ids"]:
 		var c := comp(id)
-		while c["xp"] >= 8:
-			c["xp"] -= 8
+		while c["xp"] >= xp_per_point():
+			c["xp"] -= xp_per_point()
 			c["pts"] += 1
+
+
+func xp_per_point() -> int:
+	return maxi(1, int(data.bal("xp", "per_point")))
+
+
+func mill_text(key: String) -> Variant:
+	return data.story.get("mill", {}).get(key, "")
+
+
+func goal_mission() -> Dictionary:
+	return data.mission(str(data.story.get("goal_mission", "brod")))

@@ -24,7 +24,11 @@ var day_label: Label
 var timeline: ProgressBar
 var timeline_label: Label
 var feed_box: VBoxContainer
-var map: Control
+var map: Control             ## окно карты (обрезает края)
+var world: Control           ## сама карта, больше окна; её двигают мышью
+var pan := Vector2.ZERO      ## сдвиг карты в пикселях
+var pan_ready := false       ## начальный сдвиг уже выставлен
+var dragging := false
 var council: HBoxContainer
 var tray: HBoxContainer
 var detail: VBoxContainer
@@ -40,6 +44,7 @@ var naming := false          ## окно «назвать урочище»
 var pick_portrait := ""
 var pick_name := ""
 var hint_holder: VBoxContainer  ## подсказка советника между картой и советом
+var book_folded := false     ## список заданий главы свёрнут
 
 
 func _ready() -> void:
@@ -51,6 +56,7 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	_fit_world()
 	if not _modal_open():
 		g.tick(delta)
 	if dirty:
@@ -62,9 +68,17 @@ func _process(delta: float) -> void:
 		_refresh_live()
 
 
+const PAN_KEYS := {KEY_LEFT: Vector2(-1, 0), KEY_A: Vector2(-1, 0), KEY_RIGHT: Vector2(1, 0), KEY_D: Vector2(1, 0),
+	KEY_UP: Vector2(0, -1), KEY_W: Vector2(0, -1), KEY_DOWN: Vector2(0, 1), KEY_S: Vector2(0, 1)}
+
 func _unhandled_input(event: InputEvent) -> void:
-	if event is InputEventKey and event.pressed and not event.echo and event.keycode == KEY_SPACE and not _modal_open():
+	if not (event is InputEventKey) or not event.pressed or _modal_open():
+		return
+	if event.keycode == KEY_SPACE and not event.echo:
 		g.set_speed(0 if g.speed else 1)
+		get_viewport().set_input_as_handled()
+	elif PAN_KEYS.has(event.keycode):
+		_set_pan(pan + PAN_KEYS[event.keycode] * 80.0)
 		get_viewport().set_input_as_handled()
 
 
@@ -140,7 +154,12 @@ func _build_layout() -> void:
 	map = Control.new()
 	map.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map.clip_contents = true
+	map.mouse_filter = Control.MOUSE_FILTER_STOP
+	map.gui_input.connect(_on_map_input)
 	left.add_child(map)
+	world = Control.new()
+	world.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	map.add_child(world)
 	map_layer = Control.new()
 	map_layer.set_anchors_preset(Control.PRESET_FULL_RECT)
 	map_layer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -240,19 +259,18 @@ func _on_report(t: String) -> void:
 
 
 func _render_map() -> void:
-	for c in map.get_children():
-		if c != map_layer:
-			map.remove_child(c)
-			c.queue_free()
+	_clear(world)
 	var sky := ColorRect.new()
 	sky.color = Color("1a2428")
 	sky.set_anchors_preset(Control.PRESET_FULL_RECT)
-	map.add_child(sky)
+	sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	world.add_child(sky)
 	var ground := ColorRect.new()
 	ground.color = Color("253125")
 	ground.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ground.anchor_top = 0.45
-	map.add_child(ground)
+	ground.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	world.add_child(ground)
 
 	for b in g.data.buildings:
 		if b.has("adv") or not g.shown(b):
@@ -284,7 +302,42 @@ func _render_map() -> void:
 		var lbl: String = {"new": "решить судьбу" if g.mill["p"] >= g.data.num("mill_points") else "исследование %d/%d" % [g.mill["p"], g.data.num("mill_points")],
 			"use": "мелет сама", "holy": "освящена", "burn": "пепелище"}[g.mill["st"]]
 		_plaque(88, 68, "Мельница", lbl, "mill", g.mill["st"] == "new" and g.mill["p"] >= g.data.num("mill_points"), Callable())
-	map.move_child(map_layer, map.get_child_count() - 1)
+
+
+## Карта больше окна, чтобы её можно было двигать мышью, как в Асенте.
+func _fit_world() -> void:
+	if map == null or map.size.x <= 0.0:
+		return
+	var want := Vector2(maxf(map.size.x * 1.35, 1300.0), maxf(map.size.y * 1.45, 760.0))
+	if world.size != want:
+		world.size = want
+	if not pan_ready:
+		pan_ready = true
+		# Сначала показываем лагерь (Курень внизу по центру).
+		pan = Vector2(want.x * 0.40, want.y * 0.72) - map.size / 2.0
+	_set_pan(pan)
+
+
+func _set_pan(v: Vector2) -> void:
+	var lim := (world.size - map.size).max(Vector2.ZERO)
+	pan = v.clamp(Vector2.ZERO, lim)
+	world.position = -pan
+
+
+func _on_map_input(event: InputEvent) -> void:
+	if event is InputEventMouseButton:
+		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
+			dragging = event.pressed
+		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_set_pan(pan - Vector2(0, 60))
+		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_set_pan(pan + Vector2(0, 60))
+		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_LEFT:
+			_set_pan(pan - Vector2(60, 0))
+		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_RIGHT:
+			_set_pan(pan + Vector2(60, 0))
+	elif event is InputEventMouseMotion and dragging:
+		_set_pan(pan - event.relative)
 
 
 func _kuren_alert() -> bool:
@@ -346,13 +399,22 @@ func _plaque(x, y, title: String, sub: String, key: String, hot: bool, tfn: Call
 	if tfn.is_valid():
 		live_nodes.append([p, func(): return base + "\n" + tfn.call()])
 	p.pressed.connect(func(): _open(key))
-	map.add_child(p)
+	world.add_child(p)
 
 
 func _render_council() -> void:
 	_clear(council)
 	for d in g.data.dice:
 		var did: String = d["id"]
+		if not g.has_advisor(did):
+			var lock := Button.new()
+			lock.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			lock.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			lock.text = "%s\nещё не в совете" % d["name"]
+			lock.tooltip_text = "Придёт по сюжету и принесёт свой кубик."
+			lock.disabled = true
+			council.add_child(lock)
+			continue
 		var b := {}
 		for x in g.data.buildings:
 			if x.get("adv", "") == did:
@@ -386,7 +448,9 @@ func _render_tray() -> void:
 	if g.over:
 		tray.add_child(_lbl("Партия окончена", false))
 		return
-	var t := _lbl("Совет", false)
+	var t := _lbl("Совет\n%d из %d" % [g.pool.size(), g.data.dice.size()], false)
+	t.tooltip_text = "Новые советники приходят по сюжету и приносят свои кубики."
+	t.mouse_filter = Control.MOUSE_FILTER_PASS
 	t.add_theme_color_override("font_color", C_DIM)
 	tray.add_child(t)
 	for i in g.pool.size():
@@ -462,9 +526,9 @@ func _detail_over() -> void:
 
 
 func _detail_summary() -> void:
-	var brod := g.data.mission("brod")
+	var brod := g.goal_mission()
 	_h("День %d из %d" % [int(g.day), g.end_day()])
-	_p("Цель: отбить Брод%s." % (" (туман рассеется на %d-й день)" % g.mission_from(brod) if g.day < g.mission_from(brod) else ""))
+	_p("Цель: %s%s." % [brod.get("name", ""), " (туман рассеется на %d-й день)" % g.mission_from(brod) if g.day < g.mission_from(brod) else ""])
 	var stp := g.active_step()
 	if not stp.is_empty():
 		var ch := g.current_chapter()
@@ -610,11 +674,11 @@ func _detail_building(b: Dictionary) -> void:
 		_detail_forge()
 	if id == "yar":
 		_h3("Обмен (без кубика)")
-		var bi := _btn("Купить 1 железо за 3 серебра", func(): g.buy_iron())
-		bi.disabled = g.r["silver"] < 3
+		var bi := _btn("Купить 1 железо за %d серебра" % g.iron_price(), func(): g.buy_iron())
+		bi.disabled = g.r["silver"] < g.iron_price()
 		detail.add_child(bi)
-		var sg := _btn("Продать 2 зерна за 1 серебро", func(): g.sell_grain())
-		sg.disabled = g.r["grain"] < 2
+		var sg := _btn("Продать %d зерна за 1 серебро" % g.grain_per_silver(), func(): g.sell_grain())
+		sg.disabled = g.r["grain"] < g.grain_per_silver()
 		detail.add_child(sg)
 		for m in g.data.missions:
 			if m.get("inb", "") == "yar":
@@ -640,7 +704,7 @@ func _detail_forge() -> void:
 		_p("Заказа нет. Выбери, что ковать:")
 		for item_id in g.data.items:
 			var it2: Dictionary = g.data.items[item_id]
-			var ob := _btn("%s +2 %s: %s, работа %d" % [it2["n"], g.data.stat_names[it2["s"]], g.data.cost_text(it2["cost"]), int(it2["w"])], func(): g.order_item(item_id))
+			var ob := _btn("%s +%d %s: %s, работа %d" % [it2["n"], g.data.num("item_bonus"), g.data.stat_names[it2["s"]], g.data.cost_text(it2["cost"]), int(it2["w"])], func(): g.order_item(item_id))
 			ob.disabled = not g.can_pay(it2["cost"])
 			detail.add_child(ob)
 	var names: PackedStringArray = []
@@ -701,20 +765,20 @@ func _die_faces(did: String) -> void:
 
 
 func _detail_mill() -> void:
-	_h("Мельница без мельника")
-	_p("Ветра нет, а жернова вращаются, и каждое утро у порога мука.")
+	_h(str(g.mill_text("title")))
+	_p(str(g.mill_text("txt")))
 	if g.mill["st"] == "new":
 		if g.mill["p"] >= g.data.num("mill_points"):
 			_p("Характерник разобрался, что это. Решай:")
-			detail.add_child(_btn("Пользоваться: +6 зерна каждые %d дня, но иногда кто-то тоскует" % g.week_len(), func(): g.mill_choice("use")))
-			var hb := _btn("Освятить за %d серебра: +3 зерна каждые %d дня" % [g.data.num("mill_holy_silver"), g.week_len()], func(): g.mill_choice("holy"))
+			detail.add_child(_btn("Пользоваться: +%d зерна каждые %d дня, но иногда кто-то тоскует" % [int(g.data.bal("mill", "use_grain")), g.week_len()], func(): g.mill_choice("use")))
+			var hb := _btn("Освятить за %d серебра: +%d зерна каждые %d дня" % [g.data.num("mill_holy_silver"), int(g.data.bal("mill", "holy_grain")), g.week_len()], func(): g.mill_choice("holy"))
 			hb.disabled = g.r["silver"] < g.data.num("mill_holy_silver")
 			detail.add_child(hb)
-			detail.add_child(_btn("Сжечь: сразу +4 дерева", func(): g.mill_choice("burn")))
+			detail.add_child(_btn("Сжечь: сразу +%d дерева" % int(g.data.bal("mill", "burn_wood")), func(): g.mill_choice("burn")))
 		else:
 			_p("Исследование %d/%d. Поставь кубик на Обряд Характерника." % [g.mill["p"], g.data.num("mill_points")])
 	else:
-		_p("Решение принято: " + {"use": "мельница мелет сама", "holy": "мельница освящена", "burn": "мельница сожжена"}[g.mill["st"]] + ".")
+		_p("Решение принято: " + str(g.mill_text("state").get(g.mill["st"], "")) + ".")
 
 
 func _detail_quest(m: Dictionary) -> void:
@@ -825,7 +889,7 @@ func _detail_kuren() -> void:
 		_p(" · ".join(parts))
 		if c["dead"]:
 			continue
-		_p("Опыт %d/8" % c["xp"], C_DIM)
+		_p("Опыт %d/%d" % [c["xp"], g.xp_per_point()], C_DIM)
 		if c["pts"] > 0:
 			var flow := HFlowContainer.new()
 			flow.add_child(_lbl("Поднять:", false))
@@ -844,7 +908,7 @@ func _detail_kuren() -> void:
 				choices.append(s)
 		for it_id in choices:
 			var it: Dictionary = g.data.items[it_id]
-			opt.add_item("%s (+2 %s)" % [it["n"], g.data.stat_names[it["s"]]])
+			opt.add_item("%s (+%d %s)" % [it["n"], g.data.num("item_bonus"), g.data.stat_names[it["s"]]])
 			opt.set_item_metadata(opt.item_count - 1, it_id)
 			if it_id == c["item"]:
 				opt.select(opt.item_count - 1)
@@ -999,10 +1063,25 @@ func _render_story_layer() -> void:
 	if g.camp_name != "":
 		who += " · " + g.camp_name
 	who_label.text = "%s   %s %d · %s %d" % [who, ali, g.align["vera"], als, g.align["starina"]]
+	var tip := _lbl("Карту можно двигать: зажми кнопку мыши и тяни, или WASD", false)
+	tip.add_theme_color_override("font_color", Color(C_DIM, 0.7))
+	tip.add_theme_font_size_override("font_size", 12)
+	tip.anchor_left = 1.0
+	tip.anchor_right = 1.0
+	tip.anchor_top = 1.0
+	tip.anchor_bottom = 1.0
+	tip.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	tip.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	tip.offset_left = -8
+	tip.offset_right = -8
+	tip.offset_top = -4
+	tip.offset_bottom = -4
+	map_layer.add_child(tip)
+	_render_trips()
 	var ch := g.current_chapter()
 	if ch.is_empty():
 		return
-	# Книга главы слева вверху.
+	# Книга главы слева вверху. Её можно свернуть, чтобы не закрывала карту.
 	var panel := PanelContainer.new()
 	panel.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.08, 0.93), 8, Color("5b4c36")))
 	panel.position = Vector2(10, 10)
@@ -1011,13 +1090,26 @@ func _render_story_layer() -> void:
 	var box := VBoxContainer.new()
 	panel.add_child(box)
 	var pr := g.chapter_progress()
+	var head := HBoxContainer.new()
+	box.add_child(head)
 	var t := _lbl("%s · %d/%d" % [ch["title"], pr.x, pr.y], false)
 	t.add_theme_color_override("font_color", C_GOLD)
-	box.add_child(t)
+	t.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t)
+	var fold := _btn("▸" if book_folded else "▾", func(): _fold_book())
+	fold.tooltip_text = "Развернуть список заданий" if book_folded else "Свернуть список заданий"
+	head.add_child(fold)
+	var act := g.active_step()
+	if book_folded:
+		panel.custom_minimum_size = Vector2(220, 0)
+		if not act.is_empty():
+			var al := _lbl("➜ " + act["n"], false)
+			al.add_theme_color_override("font_color", C_FIRE)
+			box.add_child(al)
+		return
 	var sub := _lbl(ch["sub"], false)
 	sub.add_theme_color_override("font_color", C_DIM)
 	box.add_child(sub)
-	var act := g.active_step()
 	for st in ch["steps"]:
 		var done := g.step_done(st)
 		var row := HBoxContainer.new()
@@ -1031,6 +1123,12 @@ func _render_story_layer() -> void:
 			if b != null:
 				row.add_child(b)
 		box.add_child(row)
+		var pfn := _step_progress(st)
+		if not done and pfn.is_valid():
+			var pl := _lbl("", false)
+			pl.add_theme_color_override("font_color", C_GOLD)
+			live_nodes.append([pl, func(): return "    " + pfn.call()])
+			box.add_child(pl)
 	# Подсказка советника внизу карты.
 	if act.has("hint"):
 		var hint: Dictionary = act["hint"]
@@ -1046,6 +1144,58 @@ func _render_story_layer() -> void:
 		var b2 := _step_button(act)
 		if b2 != null:
 			hb.add_child(b2)
+
+
+## Строка прогресса шага прямо в книге главы: отряд в пути или стройка.
+func _step_progress(st: Dictionary) -> Callable:
+	match st["type"]:
+		"mission":
+			var e := g.expedition_for(st["mission"])
+			if not e.is_empty():
+				return func(): return "отряд в пути " + _bar(e["t0"], e["t1"])
+		"build":
+			var js := g.jobs_of(st["building"])
+			if not js.is_empty():
+				var j: Dictionary = js[0]
+				return func(): return "строится " + _bar(j["t0"], j["t1"])
+	return Callable()
+
+
+func _fold_book() -> void:
+	book_folded = not book_folded
+	dirty = true
+
+
+## Отряды в пути: справа вверху карты, всегда на виду.
+func _render_trips() -> void:
+	if g.expeditions.is_empty():
+		return
+	var panel := PanelContainer.new()
+	panel.add_theme_stylebox_override("panel", _box(Color(0.06, 0.07, 0.08, 0.93), 8, C_GOLD))
+	panel.anchor_left = 1.0
+	panel.anchor_right = 1.0
+	panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	panel.offset_left = -10
+	panel.offset_right = -10
+	panel.offset_top = 10
+	panel.custom_minimum_size = Vector2(280, 0)
+	map_layer.add_child(panel)
+	var box := VBoxContainer.new()
+	panel.add_child(box)
+	var t := _lbl("Отряды в пути", false)
+	t.add_theme_color_override("font_color", C_GOLD)
+	box.add_child(t)
+	for e in g.expeditions:
+		var m := g.data.mission(e["m"])
+		var names: PackedStringArray = []
+		for id in e["ids"]:
+			names.append(g.comp(id)["n"])
+		var mid: String = e["m"]
+		var base: String = "%s\n%s · шанс %d%%" % [m["name"], ", ".join(names), roundi(e["p"] * 100.0)]
+		var b := _btn(base, func(): _open("q:" + mid))
+		b.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		live_nodes.append([b, func(): return base + "\n" + _bar(e["t0"], e["t1"])])
+		box.add_child(b)
 
 
 func _step_button(st: Dictionary) -> Button:
@@ -1150,12 +1300,21 @@ func _modal_create(box: VBoxContainer) -> void:
 	name_edit.custom_minimum_size = Vector2(400, 0)
 	name_edit.text = pick_name
 	name_edit.text_changed.connect(_set_pick_name)
-	box.add_child(name_edit)
+	name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var nrow := HBoxContainer.new()
+	nrow.add_child(name_edit)
+	nrow.add_child(_btn("Бросить кубик", func(): _roll_ataman(name_edit)))
+	box.add_child(nrow)
 	var go := _btn("Выйти в поле", func(): _create(name_edit.text))
 	box.add_child(go)
 	var skip := _btn("Пропустить пролог (сразу к главе 1)", func(): _skip_prologue())
 	skip.add_theme_color_override("font_color", C_DIM)
 	box.add_child(skip)
+
+
+func _roll_ataman(e: LineEdit) -> void:
+	e.text = g.roll_ataman_name()
+	pick_name = e.text
 
 
 func _set_pick_name(t: String) -> void:
@@ -1266,12 +1425,22 @@ func _modal_naming(box: VBoxContainer) -> void:
 	var d := _lbl("Под этим именем лагерь впишут в реестр Сечи.")
 	d.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(d)
+	var row := HBoxContainer.new()
+	box.add_child(row)
 	var e := LineEdit.new()
 	e.placeholder_text = "Например: Вовчий Яр"
 	e.max_length = 32
-	box.add_child(e)
+	e.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	row.add_child(e)
+	var dice := _btn("Бросить кубик", func(): _roll_camp(e))
+	dice.tooltip_text = "Не можешь придумать? Пусть решит кубик."
+	row.add_child(dice)
 	box.add_child(_btn("Записать", func(): _name_camp(e.text)))
 	box.add_child(_btn("Позже", func(): _close_naming()))
+
+
+func _roll_camp(e: LineEdit) -> void:
+	e.text = g.roll_camp_name()
 
 
 func _name_camp(n: String) -> void:

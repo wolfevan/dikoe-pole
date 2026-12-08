@@ -1,4 +1,5 @@
 {
+  "_comment": "Кубики советников. start: true — кубик есть с начала партии. Остальные советники приходят по сюжету: поле advisor у шага-сценки в data/story.json.",
   "symbols": {
     "W": "Война",
     "L": "Труд",
@@ -9,9 +10,9 @@
     "B": "Пусто"
   },
   "dice": [
-    {"id": "ataman", "name": "Атаман", "role": "Лидер · переброс раз в 3 дня", "faces": ["W", "W", "L", "T", "K", "B"]},
-    {"id": "sotnik", "name": "Сотник", "role": "Подготовка отряда", "faces": ["W", "W", "W", "L", "B", "B"]},
-    {"id": "pisar", "name": "Писарь", "role": "Реестр", "faces": ["K", "K", "T", "T", "C", "B"]},
-    {"id": "harak", "name": "Характерник", "role": "Обряд", "faces": ["M", "M", "K", "L", "C", "B"]}
+    {"id": "ataman", "name": "Атаман", "role": "Лидер · переброс раз в 3 дня", "faces": ["W", "W", "L", "T", "K", "B"], "start": true},
+    {"id": "sotnik", "name": "Сотник", "role": "Подготовка отряда", "faces": ["W", "W", "W", "L", "B", "B"], "start": false},
+    {"id": "pisar", "name": "Писарь", "role": "Реестр", "faces": ["K", "K", "T", "T", "C", "B"], "start": false},
+    {"id": "harak", "name": "Характерник", "role": "Обряд", "faces": ["M", "M", "K", "L", "C", "B"], "start": false}
   ]
 }

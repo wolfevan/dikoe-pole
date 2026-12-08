@@ -61,6 +61,11 @@ func num(key: String) -> int:
 	return int(balance.get(key, 0))
 
 
+## Число из вложенной группы баланса, например bal("xp", "per_point").
+func bal(group: String, key: String) -> float:
+	return float(balance.get(group, {}).get(key, 0))
+
+
 func building(id: String) -> Dictionary:
 	for b in buildings:
 		if b["id"] == id:

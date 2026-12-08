@@ -8,7 +8,8 @@ var passed := 0
 
 func _init() -> void:
 	for t in ["test_start", "test_preview", "test_build_niva", "test_chance", "test_upkeep_and_hunger",
-			"test_expedition_runs", "test_full_game_no_crash", "test_prologue"]:
+			"test_expedition_runs", "test_full_game_no_crash", "test_prologue", "test_advisors_story",
+			"test_name_rolls"]:
 		call(t)
 	print("Тесты: %d прошло, %d упало" % [passed, failures])
 	quit(1 if failures > 0 else 0)
@@ -31,7 +32,8 @@ func new_game() -> GameState:
 func test_start() -> void:
 	var g := new_game()
 	check(g.r["grain"] == 20 and g.r["wood"] == 6, "стартовые ресурсы")
-	check(g.pool.size() == 4, "четыре кубика")
+	check(g.pool.size() == 4, "без пролога все четыре кубика")
+	check(g.pool[3]["src"] == "harak", "порядок кубиков как в dice.json")
 	check(g.camp().size() == 4, "четыре соратника в лагере")
 	check(not g.built("niva"), "нива не построена на старте")
 	check(g.next_goal()["id"] == "niva", "первое задание: нива")
@@ -152,3 +154,42 @@ func test_prologue() -> void:
 	g.choose_background("chumak")
 	check(not g.faces["ataman"].has("B") and g.faces["ataman"].count("T") == 2, "грань Пусто стала Торговлей")
 	check(g.mission_available(g.data.mission("hutor")), "хутор доступен в части 3")
+
+
+func test_advisors_story() -> void:
+	var g := GameState.new(GameData.load_default(), 11)
+	check(g.pool.size() == 1 and g.pool[0]["src"] == "ataman", "в начале только кубик Атамана")
+	check(not g.slot_on(g.data.building("reestr")), "Реестр закрыт, пока Писаря нет")
+	g.create_ataman("Богдан", "p1")
+	g.play_scene("s_oath", 0)
+	g.ms["konokrady"]["done"] = true
+	g.play_scene("s_gramota", 0)
+	g.play_scene("s_pisar", 0)
+	check(g.pool.size() == 2 and g.has_advisor("pisar"), "Писарь пришёл со своим кубиком")
+	check(g.slot_on(g.data.building("reestr")), "Реестр открылся")
+	g.play_scene("s_pisar", 0)
+	check(g.pool.size() == 2, "повтор сценки не даёт второй кубик")
+	g.lvl["niva"] = 1
+	g.set_camp_name("Тест")
+	g.play_scene("s_otryad", 0)
+	g.choose_background("sech")
+	g.ms["hutor"]["done"] = true
+	g.lvl["del"] = 1
+	g.play_scene("s_harak", 0)
+	check(g.has_advisor("harak") and g.pool.size() == 3, "Характерник в совете")
+	check(g.current_chapter()["id"] == "p3", "часть 3 ждёт Сотника")
+	g.play_scene("s_sotnik", 0)
+	check(g.has_advisor("sotnik") and g.pool.size() == 4, "Сотник в совете, кубиков 4")
+	check(g.current_chapter()["id"] == "c1", "началась глава 1")
+
+
+func test_name_rolls() -> void:
+	var g := new_game()
+	var ok := true
+	for i in 20:
+		var n := g.roll_camp_name()
+		if n.split(" ").size() < 2:
+			ok = false
+			printerr("плохое название: " + n)
+	check(ok, "название урочища из двух слов")
+	check(g.roll_ataman_name() != "", "имя атамана сгенерировано")
