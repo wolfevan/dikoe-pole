@@ -260,20 +260,31 @@ func _on_report(t: String) -> void:
 
 func _render_map() -> void:
 	_clear(world)
-	var sky := ColorRect.new()
-	sky.color = Color("1a2428")
-	sky.set_anchors_preset(Control.PRESET_FULL_RECT)
-	sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bleed(sky)
-	world.add_child(sky)
-	var ground := ColorRect.new()
-	ground.color = Color("253125")
-	ground.set_anchors_preset(Control.PRESET_FULL_RECT)
-	ground.anchor_top = 0.45
-	ground.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_bleed(ground)
-	ground.offset_top = 0
-	world.add_child(ground)
+	var bgtex := _art("map")
+	if bgtex != null:
+		var tr := TextureRect.new()
+		tr.texture = bgtex
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.set_anchors_preset(Control.PRESET_FULL_RECT)
+		tr.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_bleed(tr)
+		world.add_child(tr)
+	else:
+		var sky := ColorRect.new()
+		sky.color = Color("1a2428")
+		sky.set_anchors_preset(Control.PRESET_FULL_RECT)
+		sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_bleed(sky)
+		world.add_child(sky)
+		var ground := ColorRect.new()
+		ground.color = Color("253125")
+		ground.set_anchors_preset(Control.PRESET_FULL_RECT)
+		ground.anchor_top = 0.45
+		ground.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		_bleed(ground)
+		ground.offset_top = 0
+		world.add_child(ground)
 
 	for b in g.data.buildings:
 		if b.has("adv") or not g.shown(b):
@@ -410,6 +421,13 @@ func _plaque(x, y, title: String, sub: String, key: String, hot: bool, tfn: Call
 	p.add_theme_stylebox_override("pressed", _box(Color(0.12, 0.13, 0.14, 0.95), 6, C_GOLD))
 	var base: String = title + ("\n" + sub if sub != "" else "")
 	p.text = base
+	var icon_key: String = "places/" + key.substr(2) if key.begins_with("q:") else "buildings/" + key
+	var tex: Texture2D = null if dim else _art(icon_key)
+	if tex != null:
+		p.icon = tex
+		p.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		p.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+		p.add_theme_constant_override("icon_max_width", 140)
 	if tfn.is_valid():
 		live_nodes.append([p, func(): return base + "\n" + tfn.call()])
 	p.pressed.connect(func(): _open(key))
@@ -1152,7 +1170,7 @@ func _render_story_layer() -> void:
 		var hb := HBoxContainer.new()
 		hb.add_theme_constant_override("separation", 10)
 		hp.add_child(hb)
-		hb.add_child(_portrait(str(hint["who"]).substr(0, 1), Color("5b4c36"), 44))
+		hb.add_child(_portrait(str(hint["who"]).substr(0, 1), Color("5b4c36"), 44, _who_id(str(hint["who"]))))
 		var hl := _lbl("%s: «%s»" % [hint["who"], hint["t"]])
 		hb.add_child(hl)
 		var b2 := _step_button(act)
@@ -1298,6 +1316,12 @@ func _modal_create(box: VBoxContainer) -> void:
 		b.custom_minimum_size = Vector2(96, 96)
 		b.text = pt["letter"]
 		b.add_theme_font_size_override("font_size", 40)
+		var ptex := _art("portraits/" + pid)
+		if ptex != null:
+			b.text = ""
+			b.icon = ptex
+			b.expand_icon = true
+			b.custom_minimum_size = Vector2(110, 146)
 		var col := Color(pt["color"])
 		b.add_theme_stylebox_override("normal", _box(col.darkened(0.4), 48, C_GOLD if pid == pick_portrait else col))
 		b.add_theme_stylebox_override("hover", _box(col.darkened(0.2), 48, C_GOLD))
@@ -1389,12 +1413,20 @@ func _modal_scene(box: VBoxContainer) -> void:
 		dirty = true
 		return
 	var sc := g.scene_def(st["scene"])
+	var pic := _art("scenes/" + str(st["scene"]))
+	if pic != null:
+		var tr := TextureRect.new()
+		tr.texture = pic
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.custom_minimum_size = Vector2(720, 300)
+		box.add_child(tr)
 	_mh(box, sc["title"])
 	var row := HBoxContainer.new()
 	row.add_theme_constant_override("separation", 14)
 	box.add_child(row)
 	var pv := VBoxContainer.new()
-	pv.add_child(_portrait(sc.get("letter", "?"), Color("5b4c36"), 96))
+	pv.add_child(_portrait(sc.get("letter", "?"), Color("5b4c36"), 96, _who_id(str(sc.get("who", "")))))
 	var wl := _lbl("%s\n%s" % [sc.get("who", ""), sc.get("who_role", "")], false)
 	wl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	wl.add_theme_color_override("font_color", C_GOLD)
@@ -1483,7 +1515,15 @@ func _modal_background(box: VBoxContainer) -> void:
 		box.add_child(b)
 
 
-func _portrait(letter: String, col: Color, size: int) -> Control:
+func _portrait(letter: String, col: Color, size: int, art_id := "") -> Control:
+	var tex := _portrait_art(art_id)
+	if tex != null:
+		var tr := TextureRect.new()
+		tr.texture = tex
+		tr.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+		tr.custom_minimum_size = Vector2(size, int(size * 1.33))
+		return tr
 	var p := PanelContainer.new()
 	p.custom_minimum_size = Vector2(size, size)
 	p.add_theme_stylebox_override("panel", _box(col.darkened(0.3), int(size / 2.0), C_GOLD))
@@ -1494,3 +1534,38 @@ func _portrait(letter: String, col: Color, size: int) -> Control:
 	l.add_theme_color_override("font_color", C_GOLD)
 	p.add_child(l)
 	return p
+
+
+# ================= картинки из папки art/ =================
+# Если картинки нет, показывается обычная табличка. Имена файлов описаны в art/README.md.
+
+var _art_cache := {}
+
+func _art(path: String) -> Texture2D:
+	if _art_cache.has(path):
+		return _art_cache[path]
+	var tex: Texture2D = null
+	for ext in [".png", ".jpg", ".webp"]:
+		var full := "res://art/" + path + ext
+		if ResourceLoader.exists(full):
+			tex = load(full)
+			break
+	_art_cache[path] = tex
+	return tex
+
+
+## id портрета по имени того, кто говорит: советник или соратник.
+func _who_id(who: String) -> String:
+	for d in g.data.dice:
+		if d["name"] == who:
+			return "ataman_" + g.portrait if d["id"] == "ataman" else d["id"]
+	for c in g.comps:
+		if c["n"] == who:
+			return c["id"]
+	return ""
+
+
+func _portrait_art(id: String) -> Texture2D:
+	if id.begins_with("ataman_"):
+		return _art("portraits/" + id.substr(7))
+	return _art("portraits/" + id) if id != "" else null
