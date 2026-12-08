@@ -264,12 +264,15 @@ func _render_map() -> void:
 	sky.color = Color("1a2428")
 	sky.set_anchors_preset(Control.PRESET_FULL_RECT)
 	sky.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bleed(sky)
 	world.add_child(sky)
 	var ground := ColorRect.new()
 	ground.color = Color("253125")
 	ground.set_anchors_preset(Control.PRESET_FULL_RECT)
 	ground.anchor_top = 0.45
 	ground.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_bleed(ground)
+	ground.offset_top = 0
 	world.add_child(ground)
 
 	for b in g.data.buildings:
@@ -304,11 +307,19 @@ func _render_map() -> void:
 		_plaque(88, 68, "Мельница", lbl, "mill", g.mill["st"] == "new" and g.mill["p"] >= g.data.num("mill_points"), Callable())
 
 
+## Фон заходит за края карты, чтобы при сдвиге за край не было пустоты.
+func _bleed(c: Control) -> void:
+	c.offset_left = -PAN_MARGIN.x - 40
+	c.offset_right = PAN_MARGIN.x + 40
+	c.offset_top = -PAN_MARGIN.y - 40
+	c.offset_bottom = PAN_MARGIN.y + 40
+
+
 ## Карта больше окна, чтобы её можно было двигать мышью, как в Асенте.
 func _fit_world() -> void:
 	if map == null or map.size.x <= 0.0:
 		return
-	var want := Vector2(maxf(map.size.x * 1.35, 1300.0), maxf(map.size.y * 1.45, 760.0))
+	var want := Vector2(maxf(map.size.x * 1.6, 1500.0), maxf(map.size.y * 1.5, 760.0))
 	if world.size != want:
 		world.size = want
 	if not pan_ready:
@@ -318,9 +329,12 @@ func _fit_world() -> void:
 	_set_pan(pan)
 
 
+## Запас по краям: карту можно увести за край, чтобы постройки вышли из-под списка заданий.
+const PAN_MARGIN := Vector2(380, 120)
+
 func _set_pan(v: Vector2) -> void:
-	var lim := (world.size - map.size).max(Vector2.ZERO)
-	pan = v.clamp(Vector2.ZERO, lim)
+	var lim := (world.size - map.size).max(Vector2.ZERO) + PAN_MARGIN
+	pan = v.clamp(-PAN_MARGIN, lim)
 	world.position = -pan
 
 
@@ -329,9 +343,9 @@ func _on_map_input(event: InputEvent) -> void:
 		if event.button_index in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 			dragging = event.pressed
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_UP:
-			_set_pan(pan - Vector2(0, 60))
+			_set_pan(pan - (Vector2(60, 0) if event.shift_pressed else Vector2(0, 60)))
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			_set_pan(pan + Vector2(0, 60))
+			_set_pan(pan + (Vector2(60, 0) if event.shift_pressed else Vector2(0, 60)))
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_LEFT:
 			_set_pan(pan - Vector2(60, 0))
 		elif event.pressed and event.button_index == MOUSE_BUTTON_WHEEL_RIGHT:
