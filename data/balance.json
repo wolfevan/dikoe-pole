@@ -1,10 +1,10 @@
 {
   "_comment": "Общие числа партии. Меняй здесь, код трогать не нужно.",
   "day_seconds": 20,
-  "end_day": 60,
+  "end_day": 360,
   "week": 3,
   "start_resources": {"grain": 20, "wood": 6, "iron": 2, "silver": 10},
-  "durations": {"build": 3, "grain": 3, "wood": 3, "silver": 3, "work": 3, "tr": 3, "up": 3, "scout": 2, "prep": 1, "reestr": 3, "rite": 3},
+  "durations": {"build": 3, "grain": 3, "wood": 3, "silver": 3, "work": 3, "tr": 3, "up": 3, "scout": 2, "prep": 1, "reestr": 3, "rite": 3, "craft": 3, "res": 3},
   "build_points_needed": 8,
   "build_base": 4,
   "plot_slots": 2,
@@ -21,8 +21,6 @@
   "scout_reveal_cost": 2,
   "injury_days": 9,
   "success_formula": "A",
-  "item_bonus": 2,
-  "trade": {"iron_price_silver": 3, "grain_per_silver": 2},
   "xp": {"success": 2, "partial": 1, "fail": 1, "per_point": 8},
   "risk": {"partial_band": 15, "death": 0.1, "injury": 0.25},
   "mill": {"use_grain": 6, "holy_grain": 3, "burn_wood": 4, "longing_every": 3, "vanish_chance": 0.1}

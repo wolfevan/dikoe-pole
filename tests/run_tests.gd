@@ -9,7 +9,8 @@ var passed := 0
 func _init() -> void:
 	for t in ["test_start", "test_preview", "test_build_niva", "test_chance", "test_upkeep_and_hunger",
 			"test_expedition_runs", "test_full_game_no_crash", "test_prologue", "test_advisors_story",
-			"test_name_rolls"]:
+			"test_name_rolls", "test_data_links", "test_crafting", "test_equip_and_heal", "test_trade_and_rush",
+			"test_repeat_mission", "test_chapter_gating", "test_win_ends_game"]:
 		call(t)
 	print("Тесты: %d прошло, %d упало" % [passed, failures])
 	quit(1 if failures > 0 else 0)
@@ -193,3 +194,172 @@ func test_name_rolls() -> void:
 			printerr("плохое название: " + n)
 	check(ok, "название урочища из двух слов")
 	check(g.roll_ataman_name() != "", "имя атамана сгенерировано")
+
+
+## Все ссылки в данных указывают на то, что существует (опечатка в JSON сломала бы игру молча).
+func test_data_links() -> void:
+	var d := GameData.load_default()
+	var ok := true
+	var known_fx := ["vera", "starina", "join", "advisor", "background", "hire", "item", "win"]
+	for ch in d.story["chapters"]:
+		for st in ch["steps"]:
+			var bad := ""
+			match st["type"]:
+				"scene":
+					if not d.story["scenes"].has(st["scene"]):
+						bad = "сценка " + st["scene"]
+				"mission":
+					if d.mission(st["mission"]).is_empty():
+						bad = "задание " + st["mission"]
+				"build", "upgrade":
+					if d.building(st["building"]).is_empty():
+						bad = "постройка " + st["building"]
+				"craft":
+					if d.recipe(st["recipe"]).is_empty():
+						bad = "рецепт " + st["recipe"]
+			if st.has("advisor") and d.die_def(st["advisor"]).is_empty():
+				bad = "советник " + st["advisor"]
+			if bad != "":
+				ok = false
+				printerr("глава %s, шаг %s: нет %s" % [ch["id"], st["id"], bad])
+		for k in ch.get("reward", {}):
+			if not d.res_ids.has(k) and not known_fx.has(k):
+				ok = false
+				printerr("награда главы %s: неизвестно %s" % [ch["id"], k])
+	for sid in d.story["scenes"]:
+		for c in d.story["scenes"][sid]["choices"]:
+			for k in c["fx"]:
+				if not d.res_ids.has(k) and not known_fx.has(k):
+					ok = false
+					printerr("сценка %s: неизвестно %s" % [sid, k])
+	for m in d.missions:
+		for k in m["rew"]:
+			if not d.res_ids.has(k) and not known_fx.has(k):
+				ok = false
+				printerr("задание %s: неизвестная награда %s" % [m["id"], k])
+		if m["rew"].has("item") and not d.items.has(m["rew"]["item"]):
+			ok = false
+			printerr("задание %s: нет предмета %s" % [m["id"], m["rew"]["item"]])
+		if m.has("ch") and d.story["chapters"].filter(func(c): return c["id"] == m["ch"]).is_empty():
+			ok = false
+			printerr("задание %s: нет главы %s" % [m["id"], m["ch"]])
+		for k in m["req"].keys() + m["hid"].keys():
+			if not d.stats.has(k):
+				ok = false
+				printerr("задание %s: нет характеристики %s" % [m["id"], k])
+	for rc in d.recipes:
+		if d.building(rc["b"]).is_empty():
+			ok = false
+			printerr("рецепт %s: нет постройки %s" % [rc["id"], rc["b"]])
+		if rc.has("item") and not d.items.has(rc["item"]):
+			ok = false
+			printerr("рецепт %s: нет предмета %s" % [rc["id"], rc["item"]])
+		for k in rc["cost"].keys() + rc.get("out", {}).keys():
+			if not d.res_ids.has(k):
+				ok = false
+				printerr("рецепт %s: нет ресурса %s" % [rc["id"], k])
+	for b in d.buildings:
+		for a in b.get("acts", []):
+			if a["kind"] == "res" and not d.res_ids.has(a.get("res", "")):
+				ok = false
+				printerr("постройка %s: нет ресурса %s" % [b["id"], a.get("res", "")])
+	check(ok, "все ссылки в data/*.json сходятся")
+
+
+func test_crafting() -> void:
+	var g := new_game()
+	g.lvl["kuz"] = 1
+	g.r["iron"] = 2
+	g.r["wood"] = 1
+	check(g.order_recipe("kuz", "steel"), "заказ стали принят")
+	check(g.r["iron"] == 0 and g.r["wood"] == 0, "материалы списаны")
+	check(not g.order_recipe("kuz", "saber"), "второй заказ не влезает")
+	g.set_action("kuz", "p")
+	g.pool[0]["face"] = "C"
+	g.select_die(0)
+	g.cell_click("kuz:0")
+	g.advance(3.1)
+	check(g.r["steel"] == 1, "сталь готова: Ремесло даёт 8 очков, нужно 6")
+	check(not g.orders.has("kuz"), "заказ закрыт")
+	check(g.crafted.get("steel", 0) == 1, "рецепт посчитан")
+	g.r["steel"] = 1
+	g.r["wood"] = 1
+	g.order_recipe("kuz", "saber")
+	g.cancel_order("kuz")
+	check(g.r["steel"] == 1 and g.r["wood"] == 1, "отмена возвращает материалы")
+
+
+func test_equip_and_heal() -> void:
+	var g := new_game()
+	g.stash = ["saber", "coat"]
+	var base: int = g.effective(g.comp("ost"))["war"]
+	g.equip("ost", "armor", "saber")
+	check(g.comp("ost")["gear"].is_empty(), "саблю нельзя надеть как одёжу")
+	g.equip("ost", "weapon", "saber")
+	g.equip("ost", "armor", "coat")
+	check(g.effective(g.comp("ost"))["war"] == base + 2, "сабля +2 Войны")
+	check(g.stash.is_empty(), "склад пуст")
+	g.equip("ost", "weapon", "")
+	check(g.stash == ["saber"], "снятая сабля на складе")
+	g.comp("mir")["inj_until"] = 50.0
+	g.r["potion"] = 1
+	check(g.heal("mir") and g.is_free(g.comp("mir")), "снадобье лечит")
+
+
+func test_trade_and_rush() -> void:
+	var g := new_game()
+	g.lvl["yar"] = 1
+	g.r["silver"] = 10
+	check(g.trade_deal(1) and g.r["leather"] == 1 and g.r["silver"] == 8, "купили кожу за 2 серебра")
+	g.lvl["niva"] = 1
+	g.select_die(0)
+	g.cell_click("niva:0")
+	g.r["horilka"] = 1
+	var before: int = g.r["grain"]
+	check(g.rush("niva:0"), "горилка сработала")
+	check(not g.job.has("niva:0") and g.r["grain"] > before, "дело закончено сразу, зерно пришло")
+
+
+func test_repeat_mission() -> void:
+	var g := new_game()
+	g.lvl["niva"] = 1
+	var m := g.data.mission("travy")
+	check(g.mission_available(m), "поручение доступно в главе 1")
+	g.formula = "A"
+	g.toggle_squad("yar", 1)
+	g.launch("travy")
+	g.advance(2.1)
+	if g.mission_cooldown(m) > 0.0:
+		check(not g.mission_available(m), "поручение отдыхает")
+		g.advance(float(m["repeat"]) + 0.1)
+	check(g.mission_available(m) or g.ms["travy"]["done"] == false, "поручение вернулось")
+
+
+func test_chapter_gating() -> void:
+	var g := new_game()
+	g.lvl["niva"] = 1
+	check(not g.mission_open(g.data.mission("brod")), "брод в тумане до главы 4")
+	check(g.mission_open(g.data.mission("hutor")), "хутор открыт с части 3")
+	g.chapter = g.chapter_index("c4")
+	check(g.mission_available(g.data.mission("brod")), "в главе 4 брод доступен")
+
+
+func test_win_ends_game() -> void:
+	var g := new_game()
+	g.chapter = g.chapter_index("c5")
+	g.lvl["niva"] = 1
+	for c in g.comps:
+		c["joined"] = true
+		for k in g.data.stats:
+			c["st"][k] = 20
+	var tries := 0
+	while not g.won and tries < 10:
+		tries += 1
+		for c in g.comps:
+			c["inj_until"] = 0.0
+			c["dead"] = false
+		for id in ["ost", "mir", "gor", "yar"]:
+			g.toggle_squad(id, 4)
+		g.launch("serdce")
+		g.advance(8.1)
+	check(g.won and g.over, "победа заканчивает партию")

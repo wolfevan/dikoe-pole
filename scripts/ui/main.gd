@@ -224,10 +224,19 @@ func _refresh_live() -> void:
 
 func _render_top() -> void:
 	_clear(top_res)
-	for k in GameData.RESOURCES:
-		var l := _lbl("%s: %d" % [{"grain": "Зерно", "wood": "Дерево", "iron": "Железо", "silver": "Серебро"}[k], g.r[k]], false)
-		l.add_theme_color_override("font_color", C_GOLD)
-		top_res.add_child(l)
+	var extra: PackedStringArray = []
+	for rr in g.data.resources:
+		var k: String = rr["id"]
+		if rr.get("main", false):
+			var l := _lbl("%s: %d" % [rr["n"], g.r[k]], false)
+			l.add_theme_color_override("font_color", C_GOLD)
+			top_res.add_child(l)
+		elif int(g.r.get(k, 0)) > 0:
+			extra.append("%s %d" % [rr["n"], g.r[k]])
+	if not extra.is_empty():
+		var sl := _lbl("Склад: " + ", ".join(extra), false)
+		sl.add_theme_color_override("font_color", C_DIM)
+		top_res.add_child(sl)
 	_clear(top_speed)
 	for pair in [[0, "⏸ Пауза"], [1, "▶ ×1"], [3, "×3"], [10, "×10"]]:
 		var v: int = pair[0]
@@ -295,22 +304,22 @@ func _render_map() -> void:
 		for m in g.data.missions:
 			if not m.has("x"):
 				continue
-			var fog := g.day < g.mission_from(m)
+			var fog := not g.mission_open(m)
 			var e := g.expedition_for(m["id"])
 			var sub: String
+			var tfn := Callable()
 			if fog:
 				sub = ""
 			elif g.ms[m["id"]]["done"]:
 				sub = "пройдено"
 			elif not e.is_empty():
 				sub = "отряд в пути"
-			else:
-				sub = m["name"]
-			var tfn := Callable()
-			if fog:
-				tfn = func(): return "рассеется через %s д." % _d(g.mission_from(m) - g.day)
-			elif not e.is_empty():
 				tfn = func(): return _bar(e["t0"], e["t1"])
+			elif g.mission_cooldown(m) > 0.0:
+				sub = m["name"]
+				tfn = func(): return "снова через %s д." % _d(g.mission_cooldown(m))
+			else:
+				sub = m["name"] + ("\nпоручение" if m.get("repeat", 0) > 0 else "")
 			_plaque(m["x"], m["y"], "Туман" if fog else m["loc"], sub, "q:" + m["id"], g.mission_available(m), tfn, fog)
 	if g.mill["st"] != "none":
 		var lbl: String = {"new": "решить судьбу" if g.mill["p"] >= g.data.num("mill_points") else "исследование %d/%d" % [g.mill["p"], g.data.num("mill_points")],
@@ -386,6 +395,10 @@ func _render_plaque(b: Dictionary) -> void:
 			sub = "участок: " + g.data.cost_text(b["cost"])
 	else:
 		sub = g.act_of(id)["n"] if not js.is_empty() else ("простаивает" if js.size() < g.lvl[id] else "")
+	if g.orders.has(id):
+		var o: Dictionary = g.orders[id]
+		var rc := g.data.recipe(o["r"])
+		sub += "\nзаказ: %s %d/%d" % [rc["n"], int(o["p"]), int(rc["w"])]
 	if can:
 		sub += "\nс кубиком: +%d" % g.preview(id, g.sel)
 	var alert := false
@@ -399,7 +412,13 @@ func _render_plaque(b: Dictionary) -> void:
 		tfn = func(): return _bar(j["t0"], j["t1"])
 	var ptitle: String = b["name"] + (" II" if g.lvl[id] > 1 else "")
 	var stp := g.active_step()
-	var guided: bool = not stp.is_empty() and stp["type"] == "build" and stp["building"] == id
+	var guided := false
+	if not stp.is_empty():
+		match stp["type"]:
+			"build", "upgrade":
+				guided = stp["building"] == id
+			"craft":
+				guided = g.data.recipe(stp["recipe"]).get("b", "") == id
 	_plaque(b["x"], b["y"], ptitle, sub, id, alert or can or guided, tfn)
 
 
@@ -560,7 +579,7 @@ func _detail_over() -> void:
 func _detail_summary() -> void:
 	var brod := g.goal_mission()
 	_h("День %d из %d" % [int(g.day), g.end_day()])
-	_p("Цель: %s%s." % [brod.get("name", ""), " (туман рассеется на %d-й день)" % g.mission_from(brod) if g.day < g.mission_from(brod) else ""])
+	_p("Цель: %s." % brod.get("name", ""))
 	var stp := g.active_step()
 	if not stp.is_empty():
 		var ch := g.current_chapter()
@@ -702,16 +721,18 @@ func _detail_building(b: Dictionary) -> void:
 		_p("Реестр: %d/%d." % [g.reg, g.data.num("reestr_points")])
 	if id == "rite":
 		_p("Исследование %d/%d." % [g.mill["p"], g.data.num("mill_points")])
-	if id == "kuz" and ac["kind"] == "work":
-		_detail_forge()
+	if not g.data.recipes_of(id).is_empty():
+		_detail_craft(id, ac["kind"] == "craft")
 	if id == "yar":
 		_h3("Обмен (без кубика)")
-		var bi := _btn("Купить 1 железо за %d серебра" % g.iron_price(), func(): g.buy_iron())
-		bi.disabled = g.r["silver"] < g.iron_price()
-		detail.add_child(bi)
-		var sg := _btn("Продать %d зерна за 1 серебро" % g.grain_per_silver(), func(): g.sell_grain())
-		sg.disabled = g.r["grain"] < g.grain_per_silver()
-		detail.add_child(sg)
+		var flow := HFlowContainer.new()
+		for i in g.data.trade.size():
+			var t: Dictionary = g.data.trade[i]
+			var ti: int = i
+			var tb := _btn("%s → %s" % [g.data.cost_text(t["give"]), g.data.cost_text(t["get"])], func(): g.trade_deal(ti))
+			tb.disabled = not g.can_pay(t["give"])
+			flow.add_child(tb)
+		detail.add_child(flow)
 		for m in g.data.missions:
 			if m.get("inb", "") == "yar":
 				_h3("Купцы")
@@ -727,22 +748,37 @@ func _detail_building(b: Dictionary) -> void:
 		_p("Что даст каждый свободный кубик: " + ("; ".join(parts) if parts.size() > 0 else "свободных кубиков нет") + ".", C_DIM)
 
 
-func _detail_forge() -> void:
+## Заказы в постройке (Кузница, Слобода, Знахарня): что можно сделать и что в работе.
+func _detail_craft(id: String, active: bool) -> void:
 	_h3("Заказ")
-	if not g.order.is_empty():
-		var it: Dictionary = g.data.items[g.order["it"]]
-		_p("В работе: %s, %d/%d." % [it["n"], g.order["p"], int(it["w"])])
+	if g.orders.has(id):
+		var o: Dictionary = g.orders[id]
+		var rc := g.data.recipe(o["r"])
+		_p("В работе: %s, %d из %d очков работы." % [rc["n"], int(o["p"]), int(rc["w"])], C_GOLD)
+		if not active:
+			_p("Чтобы работа шла, выбери выше «%s» и поставь кубик." % _craft_act_name(id), C_FIRE)
+		detail.add_child(_btn("Отменить заказ (материалы вернутся)", func(): g.cancel_order(id)))
 	else:
-		_p("Заказа нет. Выбери, что ковать:")
-		for item_id in g.data.items:
-			var it2: Dictionary = g.data.items[item_id]
-			var ob := _btn("%s +%d %s: %s, работа %d" % [it2["n"], g.data.num("item_bonus"), g.data.stat_names[it2["s"]], g.data.cost_text(it2["cost"]), int(it2["w"])], func(): g.order_item(item_id))
-			ob.disabled = not g.can_pay(it2["cost"])
+		_p("Заказа нет. Выбери, что делать. Материалы спишутся сразу, потом кубики дают очки работы.")
+		for rc in g.data.recipes_of(id):
+			var rid: String = rc["id"]
+			var what: String = g.data.item_text(rc["item"]) if rc.has("item") else g.data.cost_text(rc["out"])
+			var ok: bool = g.can_pay(rc["cost"])
+			var ob := _btn("%s: %s · работа %d · %s" % [what, g.data.cost_text(rc["cost"]), int(rc["w"]), "хватает" if ok else "не хватает"], func(): g.order_recipe(id, rid))
+			ob.alignment = HORIZONTAL_ALIGNMENT_LEFT
+			ob.disabled = not ok
 			detail.add_child(ob)
 	var names: PackedStringArray = []
 	for s in g.stash:
 		names.append(g.data.items[s]["n"])
-	_p("Склад: %s. Надеть предмет можно в курене." % (", ".join(names) if names.size() > 0 else "пусто"), C_DIM)
+	_p("Снаряжение на складе: %s. Надеть можно в Курене." % (", ".join(names) if names.size() > 0 else "пусто"), C_DIM)
+
+
+func _craft_act_name(id: String) -> String:
+	for a in g.data.building(id).get("acts", []):
+		if a["kind"] == "craft":
+			return a["n"]
+	return ""
 
 
 func _slots(id: String, n: int) -> void:
@@ -757,6 +793,14 @@ func _slots(id: String, n: int) -> void:
 			cell.add_theme_stylebox_override("normal", _box(Color("221c15"), 6, C_GOLD))
 			live_nodes.append([cell, func(): return "%s → %d\n%s\nотменить" % [face, j["v"], _bar(j["t0"], j["t1"])]])
 			cell.tooltip_text = "Отменить без награды"
+			if int(g.r.get("horilka", 0)) > 0:
+				var rk: String = k
+				var rb := _btn("Горилка:\nзакончить сразу", func(): g.rush(rk))
+				rb.tooltip_text = "Тратит 1 горилку, дело заканчивается сейчас."
+				row.add_child(cell)
+				cell.pressed.connect(func(): g.cell_click(k))
+				row.add_child(rb)
+				continue
 		elif g.sel >= 0:
 			cell.text = "поставить\n+%d" % g.preview(id, g.sel)
 			cell.add_theme_stylebox_override("normal", _box(Color("221c15"), 6, C_FIRE))
@@ -814,9 +858,9 @@ func _detail_mill() -> void:
 
 
 func _detail_quest(m: Dictionary) -> void:
-	if g.day < g.mission_from(m):
+	if not g.mission_open(m):
 		_h("Туман")
-		_p("Сюда пока не пройти. Туман рассеется через %s д." % _d(g.mission_from(m) - g.day))
+		_p("Сюда пока не пройти. Туман рассеется, когда история пойдёт дальше.")
 		return
 	_h(m["name"])
 	_p(m["txt"])
@@ -834,7 +878,11 @@ func _detail_quest(m: Dictionary) -> void:
 				var kk: String = k
 				row.add_child(_btn("раскрыть (%d очка дозора)" % g.data.num("scout_reveal_cost"), func(): g.reveal(m["id"], kk)))
 			detail.add_child(row)
-	_p("Награда: %s · в пути %d д. · до %d чел." % [m["rt"], g.mission_dur(m), int(m["slots"])])
+	_p("Награда: %s · в пути %d д. · до %d чел." % [g.data.reward_text(m), g.mission_dur(m), int(m["slots"])])
+	if m.get("repeat", 0) > 0:
+		_p("Поручение: после выполнения вернётся через %d д." % int(m["repeat"]), C_DIM)
+		if g.mission_cooldown(m) > 0.0:
+			_p("Сейчас отдыхает, снова через %s д." % _d(g.mission_cooldown(m)), C_DIM)
 	if g.has_hidden(m) and g.scout_pts < g.data.num("scout_reveal_cost"):
 		_p("Скрытое требование раскроет Дозорная вышка: %d очка дозора за одно." % g.data.num("scout_reveal_cost"), C_DIM)
 	if g.ms[m["id"]]["done"]:
@@ -899,7 +947,7 @@ func _detail_quest(m: Dictionary) -> void:
 
 func _detail_kuren() -> void:
 	_h("Курень")
-	_p("Здесь живут соратники, тут их вербуют и снаряжают. Учат их в постройках: Муштра на Плацу, выживание на Делянке, торговля на Ярмарке, пластунское дело на Дозорной вышке.")
+	_p("Здесь живут соратники, тут их вербуют и снаряжают. Учат их в постройках: Муштра на Плацу, выживание на Делянке, торговля на Ярмарке, грамота в Знахарне, пластунское дело на Дозорной вышке. Снаряжение делают в Кузнице, Слободе и Знахарне.")
 	for c in g.comps:
 		if not c["joined"]:
 			continue
@@ -929,23 +977,33 @@ func _detail_kuren() -> void:
 				var kk: String = k
 				flow.add_child(_btn(g.data.stat_names[k], func(): g.raise_stat(cid, kk)))
 			detail.add_child(flow)
-		var opt := OptionButton.new()
-		opt.add_item("Снаряжение: нет")
-		opt.set_item_metadata(0, "")
-		var choices: Array = []
-		if c["item"] != "":
-			choices.append(c["item"])
-		for s in g.stash:
-			if not choices.has(s):
-				choices.append(s)
-		for it_id in choices:
-			var it: Dictionary = g.data.items[it_id]
-			opt.add_item("%s (+%d %s)" % [it["n"], g.data.num("item_bonus"), g.data.stat_names[it["s"]]])
-			opt.set_item_metadata(opt.item_count - 1, it_id)
-			if it_id == c["item"]:
-				opt.select(opt.item_count - 1)
-		opt.item_selected.connect(func(i): g.equip(cid, opt.get_item_metadata(i)))
-		detail.add_child(opt)
+		if c["inj_until"] > g.day and int(g.r.get("potion", 0)) > 0:
+			detail.add_child(_btn("Дать снадобье (есть %d)" % int(g.r["potion"]), func(): g.heal(cid)))
+		var grid := GridContainer.new()
+		grid.columns = 2
+		for slot in g.data.slots:
+			var sl: String = slot
+			grid.add_child(_lbl(g.data.slots[slot] + ":", false))
+			var opt := OptionButton.new()
+			opt.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			opt.add_item("нет")
+			opt.set_item_metadata(0, "")
+			var cur: String = c["gear"].get(slot, "")
+			var choices: Array = []
+			if cur != "":
+				choices.append(cur)
+			for it_id in g.stash:
+				if not choices.has(it_id) and g.data.items[it_id].get("slot", "") == slot:
+					choices.append(it_id)
+			for it_id in choices:
+				opt.add_item(g.data.item_text(it_id))
+				opt.set_item_metadata(opt.item_count - 1, it_id)
+				if it_id == cur:
+					opt.select(opt.item_count - 1)
+			opt.disabled = choices.is_empty()
+			opt.item_selected.connect(func(i): g.equip(cid, sl, opt.get_item_metadata(i)))
+			grid.add_child(opt)
+		detail.add_child(grid)
 	_h3("Вербовка")
 	var vet := g.comp(g.data.hire["id"])
 	if vet["joined"]:
@@ -1190,6 +1248,15 @@ func _step_progress(st: Dictionary) -> Callable:
 			if not js.is_empty():
 				var j: Dictionary = js[0]
 				return func(): return "строится " + _bar(j["t0"], j["t1"])
+		"craft":
+			var rc := g.data.recipe(st["recipe"])
+			var o: Dictionary = g.orders.get(rc.get("b", ""), {})
+			if not o.is_empty() and o["r"] == rc["id"]:
+				return func(): return "заказ: %d из %d очков" % [int(o["p"]), int(rc["w"])]
+		"upgrade":
+			var ub: String = st["building"]
+			if int(g.up.get(ub, 0)) > 0:
+				return func(): return "улучшение: %d из %d" % [int(g.up.get(ub, 0)), g.data.num("upgrade_points")]
 	return Callable()
 
 
@@ -1245,6 +1312,14 @@ func _step_button(st: Dictionary) -> Button:
 				return _btn("Участок", func(): _open(bid))
 		"name_camp":
 			return _btn("Назвать", func(): _open_naming())
+		"craft":
+			var cb: String = g.data.recipe(st["recipe"]).get("b", "")
+			if g.built(cb):
+				return _btn("Открыть", func(): _open(cb))
+		"upgrade":
+			var ub: String = st["building"]
+			if g.built(ub):
+				return _btn("Открыть", func(): _open(ub))
 	return null
 
 
@@ -1454,9 +1529,9 @@ func _fx_text(fx: Dictionary) -> String:
 		parts.append("+%d %s" % [int(fx["vera"]), g.data.story["alignment"]["vera"]])
 	if fx.has("starina"):
 		parts.append("+%d %s" % [int(fx["starina"]), g.data.story["alignment"]["starina"]])
-	for k in GameData.RESOURCES:
+	for k in g.data.res_ids:
 		if fx.has(k):
-			parts.append("+%d %s" % [int(fx[k]), GameData.RES_NAMES[k]])
+			parts.append("+%d %s" % [int(fx[k]), g.data.res_names[k]])
 	return "" if parts.is_empty() else "    [" + ", ".join(parts) + "]"
 
 

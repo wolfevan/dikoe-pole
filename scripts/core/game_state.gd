@@ -32,8 +32,9 @@ var reroll_at := 0.0
 var prep_bank := 0
 var prep_stat := "war"
 var scout_pts := 0
-var order := {}
-var stash: Array = []
+var orders := {}        ## заказы в постройках: id постройки -> {"r": id рецепта, "p": очки работы}
+var crafted := {}       ## сколько раз сделан каждый рецепт
+var stash: Array = []   ## снаряжение на складе (id предметов)
 var mill := {}
 var ms := {}
 var expeditions: Array = []
@@ -76,7 +77,7 @@ func reset(with_prologue: bool = true) -> void:
 	next_week = float(week_len())
 	r = {}
 	var sr: Dictionary = data.balance["start_resources"]
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		r[k] = int(sr.get(k, 0))
 	lvl = {}
 	for b in data.buildings:
@@ -99,13 +100,14 @@ func reset(with_prologue: bool = true) -> void:
 	prep_bank = 0
 	prep_stat = "war"
 	scout_pts = 0
-	order = {}
+	orders = {}
+	crafted = {}
 	stash = []
 	mill = {"st": "none", "p": 0, "weeks": 0}
 	ms = {}
 	unl = {}
 	for m in data.missions:
-		ms[m["id"]] = {"done": false, "rev": {}}
+		ms[m["id"]] = {"done": false, "rev": {}, "next": 0.0}
 		if mission_from(m) <= 0:
 			unl[m["id"]] = true
 	expeditions = []
@@ -121,7 +123,7 @@ func reset(with_prologue: bool = true) -> void:
 		for i in data.stats.size():
 			st[data.stats[i]] = int(c["st"][i])
 		comps.append({"id": c["id"], "n": c["n"], "role": c["role"], "st": st, "tr": {},
-			"item": "", "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
+			"gear": {}, "xp": 0, "pts": 0, "inj_until": 0.0, "away": false,
 			"joined": bool(c["joined"]), "dead": false})
 	story_on = true
 	steps_done = {}
@@ -162,7 +164,7 @@ func duration(kind: String) -> int:
 
 
 func mission_from(m: Dictionary) -> int:
-	return (int(m["from"]) - 1) * week_len()
+	return (int(m.get("from", 1)) - 1) * week_len()
 
 
 func mission_dur(m: Dictionary) -> int:
@@ -189,9 +191,10 @@ func is_free(c: Dictionary) -> bool:
 ## Характеристики с учётом снаряжения и бонусов построек II уровня.
 func effective(c: Dictionary) -> Dictionary:
 	var e: Dictionary = (c["st"] as Dictionary).duplicate()
-	if c["item"] != "":
-		var it: Dictionary = data.items[c["item"]]
-		e[it["s"]] += data.num("item_bonus")
+	for slot in c["gear"]:
+		var it: Dictionary = data.items.get(c["gear"][slot], {})
+		for k in it.get("st", {}):
+			e[k] += int(it["st"][k])
 	for b in data.buildings:
 		if b.has("bonus") and lvl[b["id"]] >= 2:
 			e[b["bonus"]] += 1
@@ -393,12 +396,27 @@ func expedition_for(mid: String) -> Dictionary:
 	return {}
 
 
-func mission_available(m: Dictionary) -> bool:
+## Задание видно на карте: его глава уже наступила (иначе там туман).
+func mission_open(m: Dictionary) -> bool:
 	if m.get("story", false):
-		return story_mission_open(m["id"]) and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
-	return built("niva") and day >= mission_from(m) \
-		and (not m.has("inb") or built(m["inb"])) \
-		and not ms[m["id"]]["done"] and expedition_for(m["id"]).is_empty()
+		return story_mission_open(m["id"])
+	if m.has("ch") and chapter < chapter_index(m["ch"]):
+		return false
+	return day >= mission_from(m)
+
+
+## Поручение отдыхает после выполнения: сколько дней ещё ждать.
+func mission_cooldown(m: Dictionary) -> float:
+	return maxf(0.0, float(ms[m["id"]].get("next", 0.0)) - day)
+
+
+func mission_available(m: Dictionary) -> bool:
+	if ms[m["id"]]["done"] or not expedition_for(m["id"]).is_empty():
+		return false
+	if m.get("story", false):
+		return story_mission_open(m["id"])
+	return built("niva") and mission_open(m) and mission_cooldown(m) <= 0.0 \
+		and (not m.has("inb") or built(m["inb"]))
 
 
 # ---------- пролог и главы ----------
@@ -428,6 +446,10 @@ func step_done(st: Dictionary) -> bool:
 			return built(st["building"])
 		"name_camp":
 			return camp_name != ""
+		"craft":
+			return int(crafted.get(st["recipe"], 0)) > 0
+		"upgrade":
+			return int(lvl.get(st["building"], 0)) >= int(st.get("level", 2))
 	return false
 
 
@@ -496,7 +518,7 @@ func _apply_fx(fx: Dictionary) -> void:
 	for k in ["vera", "starina"]:
 		if fx.has(k):
 			align[k] += int(fx[k])
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		if fx.has(k):
 			r[k] += int(fx[k])
 	if fx.has("advisor"):
@@ -612,6 +634,9 @@ func _check_story() -> void:
 		var nx := current_chapter()
 		if not nx.is_empty():
 			report("Начинается: %s «%s»." % [nx["title"], nx["sub"]])
+			for m in data.missions:
+				if m.get("ch", "") == nx["id"] and not m.get("story", false):
+					report("Туман рассеялся: «%s»." % m.get("loc", m["name"]))
 
 
 func _emit() -> void:
@@ -679,7 +704,7 @@ func cell_click(key: String) -> void:
 	elif sel >= 0 and slot_on(b):
 		var ac := act_of(bid)
 		var kind: String = ac["kind"]
-		job[key] = {"di": sel, "v": preview(bid, sel), "kind": kind, "stat": ac.get("stat", ""),
+		job[key] = {"di": sel, "v": preview(bid, sel), "kind": kind, "stat": ac.get("stat", ""), "res": ac.get("res", ""),
 			"tr": train_target.get(bid, ""), "t0": day, "t1": day + duration(kind)}
 		place[key] = sel
 		sel = -1
@@ -723,28 +748,18 @@ func reveal(mid: String, stat: String) -> void:
 	_emit()
 
 
-func iron_price() -> int:
-	return int(data.bal("trade", "iron_price_silver"))
-
-
-func grain_per_silver() -> int:
-	return int(data.bal("trade", "grain_per_silver"))
-
-
-func buy_iron() -> void:
-	if r["silver"] < iron_price():
-		return
-	r["silver"] -= iron_price()
-	r["iron"] += 1
+## Обмен на Ярмарке: сделка номер i из crafting.json → trade.
+func trade_deal(i: int) -> bool:
+	if i < 0 or i >= data.trade.size() or not built("yar"):
+		return false
+	var t: Dictionary = data.trade[i]
+	if not can_pay(t["give"]):
+		return false
+	pay(t["give"])
+	for k in t["get"]:
+		r[k] += int(t["get"][k])
 	_emit()
-
-
-func sell_grain() -> void:
-	if r["grain"] < grain_per_silver():
-		return
-	r["grain"] -= grain_per_silver()
-	r["silver"] += 1
-	_emit()
+	return true
 
 
 func hire_veteran() -> void:
@@ -758,13 +773,70 @@ func hire_veteran() -> void:
 	_emit()
 
 
-func order_item(item_id: String) -> void:
-	var it: Dictionary = data.items[item_id]
-	if not order.is_empty() or not can_pay(it["cost"]):
-		return
-	pay(it["cost"])
-	order = {"it": item_id, "p": 0}
+# ---------- крафт ----------
+
+## Заказать рецепт в постройке: материалы списываются сразу, кубики потом дают очки работы.
+func order_recipe(bid: String, rid: String) -> bool:
+	var rc := data.recipe(rid)
+	if over or rc.is_empty() or rc["b"] != bid or orders.has(bid) or not built(bid) or not can_pay(rc["cost"]):
+		return false
+	pay(rc["cost"])
+	orders[bid] = {"r": rid, "p": 0}
+	add_log("%s: заказ «%s»." % [data.building(bid)["name"], rc["n"]])
 	_emit()
+	return true
+
+
+## Отменить заказ: материалы возвращаются, сделанная работа пропадает.
+func cancel_order(bid: String) -> void:
+	if not orders.has(bid):
+		return
+	var rc := data.recipe(orders[bid]["r"])
+	for k in rc.get("cost", {}):
+		r[k] += int(rc["cost"][k])
+	orders.erase(bid)
+	_emit()
+
+
+func _craft_progress(bid: String, v: int) -> void:
+	if not orders.has(bid):
+		return
+	var o: Dictionary = orders[bid]
+	o["p"] += v
+	var rc := data.recipe(o["r"])
+	if o["p"] < int(rc["w"]):
+		return
+	orders.erase(bid)
+	crafted[rc["id"]] = int(crafted.get(rc["id"], 0)) + 1
+	for k in rc.get("out", {}):
+		r[k] += int(rc["out"][k])
+	if rc.has("item"):
+		stash.append(rc["item"])
+	report("%s: готово «%s»." % [data.building(bid)["name"], rc["n"]])
+
+
+## Горилка: дело в ячейке заканчивается сразу.
+func rush(key: String) -> bool:
+	if over or not job.has(key) or int(r.get("horilka", 0)) <= 0:
+		return false
+	r["horilka"] -= 1
+	job[key]["t1"] = day
+	add_log("Горилка: дело закончено досрочно.")
+	advance(0.0)
+	_emit()
+	return true
+
+
+## Снадобье лечит рану соратника.
+func heal(cid: String) -> bool:
+	var c := comp(cid)
+	if c.is_empty() or int(r.get("potion", 0)) <= 0 or c["inj_until"] <= day:
+		return false
+	r["potion"] -= 1
+	c["inj_until"] = 0.0
+	report("%s снова в строю: снадобье Ярины помогло." % c["n"])
+	_emit()
+	return true
 
 
 func mill_choice(v: String) -> void:
@@ -823,13 +895,20 @@ func raise_stat(cid: String, stat: String) -> void:
 	_emit()
 
 
-func equip(cid: String, item_id: String) -> void:
+## Надеть предмет в ячейку (оружие, одёжа, оберег). item_id "" снимает.
+func equip(cid: String, slot: String, item_id: String) -> void:
 	var c := comp(cid)
-	if c["item"] != "":
-		stash.append(c["item"])
-	c["item"] = item_id
+	if c.is_empty():
+		return
+	if item_id != "" and (not stash.has(item_id) or data.items.get(item_id, {}).get("slot", "") != slot):
+		return
+	var old: String = c["gear"].get(slot, "")
+	if old != "":
+		stash.append(old)
+	c["gear"].erase(slot)
 	if item_id != "":
 		stash.erase(item_id)
+		c["gear"][slot] = item_id
 	_emit()
 
 
@@ -870,7 +949,7 @@ func advance(dd: float) -> bool:
 				unl[m["id"]] = true
 				report("Туман рассеялся: «%s»." % m.get("loc", m["name"]))
 	day = target
-	if day >= end_day() and not over:
+	if (day >= end_day() or won) and not over:
 		over = true
 		speed = 0
 		report("Партия окончена победой." if won else "Партия окончена.")
@@ -922,14 +1001,13 @@ func _finish_job(key: String) -> void:
 		"silver":
 			r["silver"] += v
 			add_log("%s: +%d серебра." % [b["name"], v])
-		"work":
-			if not order.is_empty():
-				order["p"] += v
-				var it: Dictionary = data.items[order["it"]]
-				if order["p"] >= int(it["w"]):
-					stash.append(order["it"])
-					report("Кузница выковала: %s." % it["n"])
-					order = {}
+		"craft":
+			_craft_progress(id, v)
+		"res":
+			var res_id: String = j.get("res", "")
+			if res_id != "":
+				r[res_id] = int(r.get(res_id, 0)) + v
+				add_log("%s: +%d %s." % [b["name"], v, data.res_names.get(res_id, res_id)])
 		"up":
 			up[id] = int(up.get(id, 0)) + v
 			if up[id] >= data.num("upgrade_points"):
@@ -1027,7 +1105,7 @@ func _week() -> void:
 
 
 func _apply_reward(rew: Dictionary, half: bool) -> void:
-	for k in GameData.RESOURCES:
+	for k in data.res_ids:
 		if rew.has(k):
 			var v := int(rew[k])
 			r[k] += floori(v / 2.0) if half else v
@@ -1050,13 +1128,18 @@ func _finish_expedition(e: Dictionary) -> void:
 	if roll <= p:
 		_apply_reward(m["rew"], false)
 		ms[m["id"]]["done"] = true
+		if m.get("repeat", 0) > 0:
+			ms[m["id"]]["done"] = false
+			ms[m["id"]]["next"] = day + float(m["repeat"])
 		if m["rew"].has("win"):
 			won = true
 		for id in e["ids"]:
 			comp(id)["xp"] += int(data.bal("xp", "success"))
-		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, m["rt"]])
+		report("Успех: «%s» (бросок %d, шанс %d%%). Награда: %s." % [m["name"], roll, p, data.reward_text(m)])
 	elif roll <= p + int(data.bal("risk", "partial_band")):
 		_apply_reward(m["rew"], true)
+		if m.get("repeat", 0) > 0:
+			ms[m["id"]]["next"] = day + float(m["repeat"])
 		for id in e["ids"]:
 			comp(id)["xp"] += int(data.bal("xp", "partial"))
 		report("Частичный успех: «%s» (бросок %d, шанс %d%%). Половина награды." % [m["name"], roll, p])
