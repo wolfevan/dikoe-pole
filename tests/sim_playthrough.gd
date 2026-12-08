@@ -32,6 +32,52 @@ func run(seed_value: int) -> void:
 		parts.append("%s: д.%d" % [k, chapter_days[k]])
 	print("seed %d · %s · итог: день %d, %s, люди %d, ресурсы %s" % [seed_value, ", ".join(parts), int(g.day),
 		"ПОБЕДА" if g.won else "без победы", g.camp().size(), str(g.r)])
+	if not g.current_chapter().is_empty():
+		print("  застрял: " + _why())
+
+
+## Почему бот не закрыл текущий шаг главы: чего не хватает или какой шанс у задания.
+func _why() -> String:
+	var ch := g.current_chapter()
+	var st := g.active_step()
+	var head := "глава %s, шаг %s (%s)" % [ch["id"], st.get("id", "?"), st.get("type", "?")]
+	match st.get("type", ""):
+		"build":
+			var b := g.data.building(st["building"])
+			return head + ", постройка %s: видна %s, участок заложен %s, цена %s, не хватает %s" % [b["id"],
+				g.shown(b), g.laid.get(b["id"], false), b["cost"], _lack(b["cost"])]
+		"craft":
+			var rc := g.data.recipe(st["recipe"])
+			return head + ", рецепт %s в %s: постройка есть %s, заказ %s, цена %s, не хватает %s" % [rc["id"],
+				rc["b"], g.built(rc["b"]), g.orders.get(rc["b"], {}), rc["cost"], _lack(rc["cost"])]
+		"upgrade":
+			return head + ", %s: уровень %d из %d, действие %s" % [st["building"], int(g.lvl.get(st["building"], 0)),
+				int(st.get("level", 2)), g.act_of(st["building"])]
+		"mission":
+			var m := g.data.mission(st["mission"])
+			var req := g.full_req(m)
+			var free := g.camp().filter(func(c): return g.is_free(c))
+			free.sort_custom(func(a, b): return _score(a, req) > _score(b, req))
+			var ids: Array = []
+			for c in free.slice(0, int(m["slots"])):
+				ids.append(c["id"])
+			var p: float = GameState.chance(req, g.squad_sum(ids, true), g.formula) if not ids.is_empty() else 0.0
+			var stats: Array = []
+			for c in g.camp():
+				stats.append("%s%s %s" % [c["id"], "" if g.is_free(c) else "(занят)", g.effective(c)])
+			return head + ", задание %s: доступно %s, требования %s, слотов %d, лучший отряд %s, шанс %d%%, в пути %s, соратники: %s" % [
+				m["id"], g.mission_available(m), req, int(m["slots"]), ids, int(p * 100),
+				not g.expedition_for(m["id"]).is_empty(), "; ".join(stats)]
+	return head
+
+
+func _lack(cost: Dictionary) -> Dictionary:
+	var out := {}
+	for k in cost:
+		var d := int(cost[k]) - int(g.r.get(k, 0))
+		if d > 0:
+			out[k] = d
+	return out
 
 
 func think() -> void:
@@ -47,7 +93,7 @@ func think() -> void:
 			"build":
 				var b := g.data.building(st["building"])
 				if g.shown(b) and not g.laid.get(b["id"], false):
-					_get(b["cost"])
+					_buy(b["cost"])
 					g.lay_plot(b["id"])
 			"craft":
 				var rc := g.data.recipe(st["recipe"])
@@ -63,14 +109,14 @@ func think() -> void:
 ## Не хватает материалов: сначала стали из Кузницы, остальное купить на Ярмарке.
 func _prepare(rc: Dictionary) -> void:
 	if int(rc["cost"].get("steel", 0)) > g.r["steel"] and rc["id"] != "steel" and g.built("kuz") and not g.orders.has("kuz"):
-		_get({"iron": 2, "wood": 1})
+		_buy({"iron": 2, "wood": 1})
 		g.order_recipe("kuz", "steel")
 		return
-	_get(rc["cost"])
+	_buy(rc["cost"])
 	g.order_recipe(rc["b"], rc["id"])
 
 
-func _get(cost: Dictionary) -> void:
+func _buy(cost: Dictionary) -> void:
 	for k in cost:
 		var guard := 0
 		while g.r.get(k, 0) < int(cost[k]) and guard < 20:
