@@ -34,6 +34,7 @@ var tray: HBoxContainer
 var detail: VBoxContainer
 var detail_scroll: ScrollContainer
 var who_label: Label
+var store_label: Label        ## «Склад: ...» во второй строке, чтобы верхняя не вылезала за окно
 var map_layer: Control       ## над картой: глава слева и подсказка советника
 var overlay: Control         ## окна поверх всего: создание атамана, вступление, сценки
 
@@ -105,7 +106,8 @@ func _build_layout() -> void:
 	top.add_child(title)
 	who_label = _lbl("", false)
 	who_label.add_theme_color_override("font_color", C_DIM)
-	top.add_child(who_label)
+	store_label = _lbl("", false)
+	store_label.add_theme_color_override("font_color", C_DIM)
 	day_label = _lbl("", false)
 	top.add_child(day_label)
 	top_res = HBoxContainer.new()
@@ -114,10 +116,8 @@ func _build_layout() -> void:
 	var spacer := Control.new()
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(spacer)
-	var fl := _lbl("Формула шанса:", false)
-	fl.add_theme_color_override("font_color", C_DIM)
-	top.add_child(fl)
 	var fopt := OptionButton.new()
+	fopt.tooltip_text = "Формула шанса успеха отряда (для проверки баланса)"
 	for pair in [["A", "А. Штраф за дефицит"], ["B", "Б. Слабое звено"], ["C", "В. Среднее покрытие"]]:
 		fopt.add_item(pair[1])
 		fopt.set_item_metadata(fopt.item_count - 1, pair[0])
@@ -128,7 +128,10 @@ func _build_layout() -> void:
 	top.add_child(top_speed)
 
 	var tl := HBoxContainer.new()
+	tl.add_theme_constant_override("separation", 14)
 	root.add_child(tl)
+	tl.add_child(who_label)
+	tl.add_child(store_label)
 	timeline = ProgressBar.new()
 	timeline.show_percentage = false
 	timeline.custom_minimum_size = Vector2(0, 10)
@@ -178,7 +181,7 @@ func _build_layout() -> void:
 	left.add_child(tray)
 
 	var right := PanelContainer.new()
-	right.custom_minimum_size = Vector2(500, 0)
+	right.custom_minimum_size = Vector2(460, 0)
 	right.add_theme_stylebox_override("panel", _box(C_PANEL, 10))
 	body.add_child(right)
 	detail_scroll = ScrollContainer.new()
@@ -233,10 +236,7 @@ func _render_top() -> void:
 			top_res.add_child(l)
 		elif int(g.r.get(k, 0)) > 0:
 			extra.append("%s %d" % [rr["n"], g.r[k]])
-	if not extra.is_empty():
-		var sl := _lbl("Склад: " + ", ".join(extra), false)
-		sl.add_theme_color_override("font_color", C_DIM)
-		top_res.add_child(sl)
+	store_label.text = "Склад: " + ", ".join(extra) if not extra.is_empty() else ""
 	_clear(top_speed)
 	for pair in [[0, "⏸ Пауза"], [1, "▶ ×1"], [3, "×3"], [10, "×10"]]:
 		var v: int = pair[0]
